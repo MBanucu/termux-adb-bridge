@@ -1,0 +1,238 @@
+name: release
+
+# One tag publishes both library modules:
+#
+#   io.github.mbanucu:termux-result
+#   io.github.mbanucu:termux-run-command
+#
+# The tag is the version. A version on Maven Central is permanent, so the tag
+# must be a bare vX.Y.Z: v0.1.0 publishes 0.1.0, and a suffix such as -rc1 or
+# -SNAPSHOT is refused before anything is built or uploaded.
+#
+# Required repository secrets (docs/publishing.md has the one-time setup):
+#   MAVEN_CENTRAL_USERNAME   portal user token username
+#   MAVEN_CENTRAL_PASSWORD   portal user token password
+#   SIGNING_KEY              armored private key, no passphrase
+#
+# A manual dispatch needs the same tag the push would use; it builds that tag,
+# not main. Nothing is published by a pull request or by CI.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish, for example v0.1.0'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Two runs for the same tag must queue, and a newer run must never cancel one
+# that is halfway through an upload.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  maven-central:
+    name: publish both libraries to Maven Central
+    runs-on: ubuntu-24.04
+    # The portal wait is bounded at 1800 s inside the script; the build and the
+    # signing are not, so the job gets a ceiling of its own.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A dispatch with a tag input builds the tag, not main.
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      # This is before every Gradle invocation on purpose: without credentials
+      # the job must stop with one sentence, not a signing stack trace, and it
+      # must not pretend to have published.
+      - name: Check the release secrets are present
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in MAVEN_CENTRAL_USERNAME MAVEN_CENTRAL_PASSWORD SIGNING_KEY; do
+            [ -n "${!name:-}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            case ${#missing[@]} in
+              1) list=${missing[0]} ;;
+              2) list="${missing[0]} and ${missing[1]}" ;;
+              *) list="${missing[0]}, ${missing[1]} and ${missing[2]}" ;;
+            esac
+            echo "::error::the termux-adb-bridge repository needs $list"
+            echo "Add them in Settings -> Secrets and variables -> Actions." >&2
+            echo "docs/publishing.md names each one; nothing was built or uploaded." >&2
+            exit 1
+          fi
+
+      - name: Derive the version from the tag
+        id: identity
+        run: |
+          set -euo pipefail
+          version=$(bash tools/tag-version.sh "$TAG")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          {
+            echo "### termux-adb-bridge $version"
+            echo "- tag: \`$TAG\`"
+            echo "- coordinates: \`io.github.mbanucu:termux-result:$version\` and \`io.github.mbanucu:termux-run-command:$version\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The runner already carries an Android SDK. The setup-android action
+      # currently fails on `sdkmanager tools`, which no longer exists, so use
+      # the preinstalled sdkmanager directly (same as ci.yml).
+      - name: Install the compile platform
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          sdkmanager="$(find "$sdk/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          test -n "$sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      # A broken test must stop before a permanent version is spent. The Java
+      # module and the Android module both run their device-free unit tests.
+      - name: Run the module tests
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --console=plain \
+            :termux-result:test \
+            :termux-run-command:test
+
+      # No Gradle cache in the release job: the phone build is the offline one,
+      # and a tag should not depend on a cache entry from an earlier run.
+      - name: Build both release publications
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --console=plain \
+            :termux-result:publishReleasePublicationToStagingRepository \
+            :termux-run-command:publishReleasePublicationToStagingRepository \
+            -PVERSION_NAME="$VERSION"
+
+      - name: Import the signing key into a temporary GPG home
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          # This is under RUNNER_TEMP, never the workspace. The key arrives on
+          # stdin and is never echoed or passed on a command line.
+          home="$RUNNER_TEMP/gnupg-termux-adb-bridge"
+          rm -rf "$home"
+          mkdir -p "$home"
+          chmod 700 "$home"
+          export GNUPGHOME="$home"
+          printf '%s\n' "$SIGNING_KEY" | gpg --batch --import
+          # Read the whole listing before awk exits: a closed pipe would report
+          # gpg's SIGPIPE as a failure under pipefail.
+          keys=$(gpg --list-secret-keys --with-colons)
+          fpr=$(printf '%s\n' "$keys" | awk -F: '/^fpr/ {print $10; exit}')
+          if [ -z "$fpr" ]; then
+            echo "::error::the imported key has no secret material"
+            echo "SIGNING_KEY must be the armored private key (gpg --armor --export-secret-keys)." >&2
+            exit 1
+          fi
+          echo "PGP_KEY=$fpr" >> "$GITHUB_ENV"
+          echo "GNUPGHOME=$home" >> "$GITHUB_ENV"
+
+      # The secret can hold any key with a matching passphrase; Central checks
+      # the signature against whatever signed, so a wrong key would publish
+      # under an identity nobody pinned. Fail before the upload, not at
+      # validation.
+      - name: The imported key is the release key
+        run: |
+          set -euo pipefail
+          pinned=$(tr -d '[:space:]' < release/gpg-fingerprint | tr 'a-f' 'A-F')
+          imported=$(printf '%s' "$PGP_KEY" | tr 'a-f' 'A-F')
+          if [ -z "$pinned" ]; then
+            echo "::error::release/gpg-fingerprint is empty"
+            exit 1
+          fi
+          if [ "$imported" != "$pinned" ]; then
+            echo "::error::the imported key is $imported, the release key is $pinned"
+            echo "SIGNING_KEY must be the key whose fingerprint is in release/gpg-fingerprint." >&2
+            exit 1
+          fi
+          echo "- signing key fingerprint: \`$pinned\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload, release and wait for PUBLISHED
+        id: upload
+        env:
+          # The token is only ever in the environment, never on a command line
+          # that a shell trace would print.
+          CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          # Optional, and unset for this unprotected key: GitHub cannot store
+          # an empty secret, so the script signs without a loopback prompt.
+          PGP_PASSPHRASE: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/upload.log"
+          bash tools/central-publish.sh --upload | tee "$log"
+          deployment=$(sed -n 's/^deployment: //p' "$log")
+          if [ -z "$deployment" ]; then
+            echo "::error::central-publish.sh printed no deployment id"
+            exit 1
+          fi
+          if [ "$deployment" = already-published ]; then
+            echo "this version is already published; nothing to release or wait for"
+            echo "- already published before this run; no upload or wait was needed" \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "deployment=$deployment" >> "$GITHUB_OUTPUT"
+
+          # A fresh upload is still VALIDATING for a few seconds; --publish
+          # waits for VALIDATED before posting. --wait then polls through
+          # PUBLISHED, treats FAILED as a refusal, and gives up at 1800 s with
+          # the state and a status command rather than a false failure.
+          bash tools/central-publish.sh --publish "$deployment"
+          bash tools/central-publish.sh --wait "$deployment" 2>&1 \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "- deployment \`$deployment\` is PUBLISHED on Maven Central"
+            echo "- \`io.github.mbanucu:termux-result:$VERSION\`"
+            echo "- \`io.github.mbanucu:termux-run-command:$VERSION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The bundle is what was signed and uploaded. Keeping it on the run makes
+      # the audit possible after Central has permanently accepted it. A run
+      # that found the version already published has no new bundle.
+      - name: Keep the signed bundle
+        if: always() && hashFiles('out/termux-adb-bridge-*-bundle.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: maven-bundle
+          path: out/termux-adb-bridge-*-bundle.zip
+          retention-days: 90
+          if-no-files-found: warn
+
+      # The key must not survive the job even when an earlier step failed. The
+      # path is rebuilt here rather than read from the environment, so this
+      # also runs when the import step itself failed.
+      - name: Delete the temporary signing key
+        if: always()
+        run: |
+          set -euo pipefail
+          home="$RUNNER_TEMP/gnupg-termux-adb-bridge"
+          gpgconf --homedir "$home" --kill all >/dev/null 2>&1 || true
+          rm -rf "$home"
+          echo "removed the temporary GPG home"

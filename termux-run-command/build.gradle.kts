@@ -91,7 +91,7 @@ afterEvaluate {
                     developers {
                         developer {
                             id.set("MBanucu")
-                            name.set("Mihai Banucu")
+                            name.set("Michael Banucu")
                             url.set("https://github.com/MBanucu")
                         }
                     }
@@ -108,7 +108,17 @@ afterEvaluate {
             }
         }
 
+        // The release job publishes into the local "staging" repository below
+        // and uploads that tree as one signed Central bundle. The "central"
+        // repository remains for a manual Gradle publish.
         repositories {
+            maven {
+                name = "staging"
+                // The release workflow builds both modules into this one file
+                // repository, then signs and uploads the whole tree as a single
+                // Central bundle. It never leaves the runner.
+                url = uri(rootProject.layout.buildDirectory.dir("m2repo").get().asFile)
+            }
             maven {
                 name = "central"
                 url = uri(

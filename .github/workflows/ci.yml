@@ -27,6 +27,20 @@ jobs:
       - name: The vendored copy is the pinned release
         run: python3 -m unittest discover -s test -v
 
+  release-tools:
+    name: Release tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # No JDK, no secrets and no network: the tag rule and the portal wait
+      # contract are plain shell, with a stub curl for the releases list.
+      - name: Shell syntax
+        run: |
+          bash -n tools/tag-version.sh tools/central-publish.sh
+          bash -n tests/run.sh tests/test_version.sh tests/test_bundle.sh tests/test_publish_wait.sh
+      - name: Version derivation and publish wait
+        run: bash tests/run.sh
+
   gradle:
     name: Gradle modules and publication metadata
     runs-on: ubuntu-latest
@@ -49,9 +63,12 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Device-free tests and release artifacts
         run: |
+          # termux-result is a plain Java module, so it has `assemble` (JAR,
+          # sources, javadoc) rather than the Android `assembleRelease`.
           ./gradlew --no-daemon \
-            :termux-result:build \
-            :termux-run-command:testReleaseUnitTest \
+            :termux-result:test \
+            :termux-run-command:test \
+            :termux-result:assemble \
             :termux-run-command:assembleRelease \
             :termux-result:generatePomFileForReleasePublication \
             :termux-run-command:generatePomFileForReleasePublication \
