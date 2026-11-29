@@ -109,12 +109,38 @@ pkg install openjdk-21 aapt2 d8 apksigner   # if not already present
 # android.jar is required:
 #   sdkmanager "platforms;android-35"   (or copy one from a PC)
 cd termux-adb-bridge
-sh build.sh                                  # -> out/bridge.apk (signed, verified)
+bash build.sh                                # -> out/bridge.apk (signed, verified)
 ```
 
-`build.sh` auto-detects the newest `platforms/*/android.jar` under `$HOME/android-sdk`
-and prefers Termux-native tools over the SDK's. It compiles `Bridge.java` together
-with both library modules using plain `javac`; the APK path does not need Gradle.
+`build.sh` prints the resolved SDK, `android.jar`, `aapt2`, `d8` and `apksigner`
+before it builds, and prefers Termux-native tools over the SDK's.
+
+### The Gradle-free build is a pinned tool
+
+The aapt2/javac/d8/package/sign pipeline is
+[termux-apkbuild](https://github.com/MBanucu/termux-apkbuild), vendored verbatim
+at **v1.2.1** under `third_party/termux-apkbuild`. It is a copy rather than a
+submodule so the phone can build offline. `build.sh` keeps only what is specific
+to this repository: the manifest, the three source roots (the app plus its two
+library modules) and the signing key.
+
+```bash
+third_party/termux-apkbuild/bin/apkbuild version   # termux-apkbuild 1.2.0
+( cd third_party/termux-apkbuild && sha256sum -c SHA256SUMS )
+bash build.sh
+```
+
+To update the tool, check out the tag and vendor over this copy:
+
+```bash
+git -C ../termux-apkbuild checkout v1.2.1
+../termux-apkbuild/bin/apkbuild-vendor third_party/termux-apkbuild
+bash build.sh
+```
+
+`test/test_apkbuild.py` enforces the pin: it fails if the vendored files stop
+matching `VERSION` and `SHA256SUMS`, or if a build step grows back into
+`build.sh`. Run it with `python3 -m unittest discover -s test`.
 
 The signing key is created once at `keystore.jks` **outside** `out/`, so rebuilds keep
 the same signature and `adb install -r` keeps working. It is git-ignored on purpose:
@@ -164,7 +190,8 @@ the flake sets for its own package set. `d8` and `apksigner` are invoked as jars
 Google ships them as `/bin/sh` wrappers that do not exist in the Nix sandbox.
 
 The output is **unsigned** on purpose: signing is a separate step so the build stays
-reproducible and no private key lands in the Nix store.
+reproducible and no private key lands in the Nix store. `nix/apk.nix` is an
+independent derivation; it does not run `build.sh` or the vendored tool.
 
 ## Install
 
@@ -241,7 +268,9 @@ which is already true of `adb` itself, but worth stating. Uninstall with
 |---|---|
 | `AndroidManifest.xml` | Package, permission request, `DUMP`-guarded activity |
 | `src/com/termux/adbbridge/Bridge.java` | Reads `cmd`, sends it through `TermuxCommand` |
-| `build.sh` | aapt2 → javac → d8 → sign, on-device, no Gradle |
+| `build.sh` | Thin wrapper over the vendored tool: builds and verifies `out/bridge.apk` on-device, no Gradle |
+| `third_party/termux-apkbuild/` | Vendored, pinned v1.2.1 aapt2 → javac → d8 → sign tool |
+| `test/test_apkbuild.py` | Fails if the vendored copy drifts or a build step returns |
 | `phone-cmd` | PC-side wrapper: runs a command, captures output and exit code |
 | `termux-result/` | Pure Java result/contract module and its JVM tests |
 | `termux-run-command/` | Android intent, pending-intent and result-adapter module |

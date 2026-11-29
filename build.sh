@@ -1,60 +1,55 @@
-#!/data/data/com.termux/files/usr/bin/sh
-# Build/sign com.termux.adbbridge on the phone itself (no gradle).
-set -e
+#!/usr/bin/env bash
+# Build/sign com.termux.adbbridge on the phone itself, without Gradle.
+#
+# The aapt2/javac/d8/package/sign pipeline is third_party/termux-apkbuild,
+# vendored verbatim and pinned at the version in
+# third_party/termux-apkbuild/VERSION (see README "The Gradle-free build is a
+# pinned tool"). This file keeps only what is specific to this repository: the
+# manifest, the three source roots (the app plus its two library modules) and
+# the signing identity. It used to carry its own copy of those steps.
+set -euo pipefail
 
-SDK="$HOME/android-sdk"
-ANDROID_JAR="$(ls "$SDK"/platforms/*/android.jar 2>/dev/null | sort -V | tail -1)"
-# Prefer Termux's native arm64 build tools; the SDK's build-tools are x86_64 and won't run here.
-AAPT2="$(command -v aapt2 || echo "$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)/aapt2")"
-D8="$(command -v d8 || echo "$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)/d8")"
-APKSIGNER="$(command -v apksigner || echo "$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)/apksigner")"
-echo "aapt2:     $AAPT2"
-echo "d8:        $D8"
-echo "apksigner: $APKSIGNER"
-echo "android.jar: $ANDROID_JAR"
-[ -n "$ANDROID_JAR" ] || { echo "android.jar missing"; exit 1; }
+here=$(cd "$(dirname "$0")" && pwd)
+cd "$here"
 
-cd "$(dirname "$0")"
-rm -rf out
-mkdir -p out/classes
+apkbuild=$here/third_party/termux-apkbuild/bin/apkbuild
+[ -x "$apkbuild" ] || {
+    echo "missing $apkbuild; restore the vendored tool from third_party/termux-apkbuild/VERSION" >&2
+    exit 1
+}
+"$apkbuild" version >/dev/null || exit 1
+# javac runs at --release 8 with android.jar on the classpath, the tool's
+# equivalent of -source 8 -target 8 -bootclasspath. JAVA_RELEASE is what doctor
+# reports, so it names the level the build below actually uses.
+export JAVA_RELEASE=8
+# The resolved SDK, tools and Java level, so a broken toolchain names the path
+# that is wrong instead of failing halfway through the build.
+"$apkbuild" doctor
 
-echo "--- aapt2 link ---"
-"$AAPT2" link -o out/base.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml
-
-echo "--- javac ---"
-# Bridge and the two library modules; keep the source level at 8 so the same
-# files compile here and in the Gradle build. Capture the compiler output rather
-# than piping it through grep: a pipeline would hide a failed javac and let the
-# build package whatever old classes happened to be there.
-if ! javac -source 8 -target 8 -bootclasspath "$ANDROID_JAR" \
-        -d out/classes \
-        src/com/termux/adbbridge/Bridge.java \
-        termux-result/src/main/java/io/github/mbanucu/termux/*.java \
-        termux-run-command/src/main/java/io/github/mbanucu/termux/*.java \
-        >out/javac.log 2>&1; then
-  cat out/javac.log >&2
-  exit 1
-fi
-grep -v "^warning:" out/javac.log || true
-ls out/classes/com/termux/adbbridge/
-
-echo "--- d8 ---"
-"$D8" --lib "$ANDROID_JAR" --min-api 21 --output out \
-      $(find out/classes -name '*.class')
-
-echo "--- package dex into apk ---"
-( cd out && jar uf base.apk classes.dex && ls -l base.apk )
-
-echo "--- sign ---"
-# Keystore lives outside out/ so rebuilds keep the same signature.
-KEYSTORE="$(pwd)/keystore.jks"
+# The key lives outside out/ so rebuilds keep the same signature and
+# `adb install -r` keeps working. Create it on first use, as before; it is
+# git-ignored, so a fresh checkout gets its own.
+export KEYSTORE=$here/keystore.jks
+export KEY_ALIAS=bridge
+export KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD:-bridgepass}"
+export KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
 if [ ! -f "$KEYSTORE" ]; then
-  keytool -genkeypair -keystore "$KEYSTORE" -alias bridge \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass bridgepass -keypass bridgepass \
-    -dname "CN=Termux ADB Bridge, O=local" 2>&1 | tail -2
+    keytool -genkeypair -keystore "$KEYSTORE" -alias "$KEY_ALIAS" \
+        -keyalg RSA -keysize 2048 -validity 10000 \
+        -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+        -dname "CN=Termux ADB Bridge, O=local" >/dev/null
 fi
-"$APKSIGNER" sign --ks "$KEYSTORE" --ks-pass pass:bridgepass \
-      --key-pass pass:bridgepass --out out/bridge.apk out/base.apk
-"$APKSIGNER" verify out/bridge.apk && echo "SIGNED_OK"
-ls -l "$(pwd)/out/bridge.apk"
+
+rm -rf out
+mkdir -p out
+"$apkbuild" apk \
+    --manifest "$here/AndroidManifest.xml" \
+    --sources "$here/src" \
+    --sources "$here/termux-result/src/main/java" \
+    --sources "$here/termux-run-command/src/main/java" \
+    --out "$here/out/bridge.apk" \
+    --min-sdk 21 --release 8
+
+# Verify with the apksigner the build itself used, not one from PATH.
+"$("$apkbuild" tool apksigner)" verify "$here/out/bridge.apk" && echo "SIGNED_OK"
+ls -l "$here/out/bridge.apk"

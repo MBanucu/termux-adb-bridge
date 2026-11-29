@@ -17,6 +17,16 @@ jobs:
       - name: Fail if an extra key was re-typed outside the library
         run: bash scripts/check-run-command-constants.sh
 
+  apkbuild-pin:
+    name: Vendored build tool pin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # build.sh is the shared tool, vendored at a tag: the checksums make
+      # "the same tool" true rather than "a tool copied once".
+      - name: The vendored copy is the pinned release
+        run: python3 -m unittest discover -s test -v
+
   gradle:
     name: Gradle modules and publication metadata
     runs-on: ubuntu-latest
