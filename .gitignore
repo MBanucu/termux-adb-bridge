@@ -11,3 +11,7 @@ build/
 # on-phone build output / signing key
 out/
 keystore.jks
+
+# python test bytecode
+__pycache__/
+*.pyc
