@@ -48,10 +48,15 @@ same integration do not copy the contract again:
 
 ### Consume it
 
+**Not on Maven Central yet.** No version has been published, so neither
+coordinate resolves for a consumer until the first tag is released; see
+[docs/publishing.md](docs/publishing.md). The snippets below name the first
+planned version.
+
 ```kotlin
 dependencies {
-    implementation("io.github.mbanucu:termux-result:0.1.0-SNAPSHOT")
-    implementation("io.github.mbanucu:termux-run-command:0.1.0-SNAPSHOT")
+    implementation("io.github.mbanucu:termux-result:0.1.0")
+    implementation("io.github.mbanucu:termux-run-command:0.1.0")
 }
 ```
 
@@ -72,7 +77,8 @@ process-local: if Android kills the host before Termux answers, the result is
 lost. Use `TermuxResultDispatcher.setFallbackCallback(...)` or the broadcast
 adapter with persisted state when that matters.
 
-No version has been uploaded to Maven Central yet; see the follow-ups below.
+No version has been uploaded to Maven Central yet; [docs/publishing.md](docs/publishing.md)
+is the release runbook, the one-time secret setup and the signing key fingerprint.
 
 ### The contract, in one place
 
@@ -172,9 +178,10 @@ artifacts. Generating those files is local and does not upload anything:
           :termux-run-command:generatePomFileForReleasePublication
 ```
 
-`CI` runs the device-free tests, the contract guard and the publication-metadata
-tasks. Nothing is signed or uploaded unless a release job provides the signing and
-Central credentials.
+`CI` runs the device-free tests, the release-script tests, the contract guard and
+the publication-metadata tasks. Nothing is signed or uploaded unless
+`.github/workflows/release.yml` runs for a `v*` tag with the Central secrets;
+see [docs/publishing.md](docs/publishing.md).
 
 ### Build with Nix
 
@@ -275,6 +282,11 @@ which is already true of `adb` itself, but worth stating. Uninstall with
 | `termux-result/` | Pure Java result/contract module and its JVM tests |
 | `termux-run-command/` | Android intent, pending-intent and result-adapter module |
 | `scripts/check-run-command-constants.sh` | Fails when an extra key is written outside the library |
+| `tools/tag-version.sh` | Tag to Maven version, refusing anything but a bare `vX.Y.Z` |
+| `tools/central-publish.sh` | Signs, bundles, uploads and waits for the Central deployment |
+| `tests/run.sh` | Tag rule and portal-wait tests, with no secrets or network |
+| `docs/publishing.md` | Maven Central setup, release sequence and failure runbook |
+| `.github/workflows/release.yml` | Publishes both modules from a `v*` tag |
 | `settings.gradle.kts`, `build.gradle.kts`, `gradle/` | Multi-module Gradle build for the library modules only |
 
 ## Follow-ups
