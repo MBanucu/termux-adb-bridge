@@ -30,7 +30,7 @@ Environment:
   PHONE_SERIAL / ANDROID_SERIAL  pick one adb transport
   DEVICE_HOST_APK                debug proof-host APK
                                  (default: device-host/build/outputs/apk/debug/device-host-debug.apk)
-  SCREENSTREAM_APK               local pinned 0.4.0 APK
+  SCREENSTREAM_APK               local pinned 0.6.0 APK
   ADB                            adb executable (default: adb)
   RUN_ID                         run folder name (default: UTC timestamp-pid)
   DEVICE_TIMEOUT                 host result timeout in seconds (default: 30)
