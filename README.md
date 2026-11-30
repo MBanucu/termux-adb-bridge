@@ -1,5 +1,7 @@
 # termux-adb-bridge
 
+![A terminal: adb shell whoami prints shell, adb shell ls /data/data/com.termux/files/home is Permission denied, then ./phone-cmd 'whoami; pwd' prints u0_a514 and /data/data/com.termux/files/home](docs/images/phone-cmd-vs-adb-shell.png)
+
 Run shell commands inside [Termux](https://termux.dev) on a stock, non-rooted Android
 phone **from a PC over plain adb** — no SSH, no `run-as`, no root, no debuggable build.
 
