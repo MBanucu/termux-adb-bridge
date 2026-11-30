@@ -77,7 +77,7 @@ pkgs.stdenv.mkDerivation {
   meta = {
     description = "Caller app that lets adb run commands inside Termux (unsigned APK)";
     homepage = "https://github.com/MBanucu/termux-adb-bridge";
-    license = pkgs.lib.licenses.mit;
+    license = pkgs.lib.licenses.gpl3Plus;
     platforms = [ "x86_64-linux" ];
   };
 }

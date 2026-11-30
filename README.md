@@ -312,3 +312,8 @@ of the acceptance criteria can be met:
   keeps `phone-cmd` waiting until its timeout.
 - `RUN_COMMAND_SESSION_ACTION` is `0`, i.e. the command's output appears in a session
   but the terminal is not stolen from whatever you were doing.
+
+## License
+
+termux-adb-bridge is licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE)
+for the full text of the GNU General Public License version 3.
