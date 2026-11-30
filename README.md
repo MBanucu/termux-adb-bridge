@@ -48,10 +48,8 @@ same integration do not copy the contract again:
 
 ### Consume it
 
-**Not on Maven Central yet.** No version has been published, so neither
-coordinate resolves for a consumer until the first tag is released; see
-[docs/publishing.md](docs/publishing.md). The snippets below name the first
-planned version.
+Both coordinates are published on Maven Central at `0.1.0` (signed, with
+sources and javadoc), so the snippets below resolve as they are:
 
 ```kotlin
 dependencies {
@@ -77,8 +75,9 @@ process-local: if Android kills the host before Termux answers, the result is
 lost. Use `TermuxResultDispatcher.setFallbackCallback(...)` or the broadcast
 adapter with persisted state when that matters.
 
-No version has been uploaded to Maven Central yet; [docs/publishing.md](docs/publishing.md)
-is the release runbook, the one-time secret setup and the signing key fingerprint.
+`0.1.0` is the current release. [docs/publishing.md](docs/publishing.md)
+is the release runbook, the one-time secret setup and the signing key
+fingerprint for the next version.
 
 ### The contract, in one place
 
