@@ -7,13 +7,12 @@ The two reusable modules in this repository ship as:
 | `io.github.mbanucu:termux-result` | JAR, sources, javadoc |
 | `io.github.mbanucu:termux-run-command` | AAR, sources, javadoc |
 
-**They are not on Maven Central yet.** Until the first tag is published, neither
-coordinate resolves for a consumer, and no dependency snippet in this repository
-can be copied into a working build. The first successful `v0.1.0` release makes
-them resolvable.
+Both coordinates are published on Maven Central at `0.1.0`: the release is
+signed and carries sources and javadoc, so a consumer can depend on them
+today.
 
 `.github/workflows/release.yml` owns the release. This page is the maintainer's
-runbook and the one-time setup.
+runbook and the one-time setup for the next version.
 
 ## The pieces
 
