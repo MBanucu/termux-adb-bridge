@@ -65,8 +65,8 @@ tests/device.sh
 
 Without `PHONE_SERIAL` the script uses the only device, or prefers the USB
 transport when USB and Wi-Fi are both attached. It downloads the pinned
-screenstream 0.4.0 APK and checks
-`525f6f39759dc0bc3048f1056410a897f02876a3cd7ff3c115e41cc1d6d92a8c`
+screenstream 0.6.0 APK and checks
+`ef501f8cad16abb2da2dd3e37c88be68dd34eb5045fa6845d1ec93fd6344ed76`
 before installing it.
 
 Exit codes:
@@ -132,5 +132,5 @@ contains only their SHA-256.
   uses `pm`; the screen recording is evidence, not the switch that changes it.
 - The screen recording captures the phone screen for the duration of the run.
   Notifications visible then are in the MP4.
-- The helper installs the pinned screenstream 0.4.0 APK and the proof host; it
+- The helper installs the pinned screenstream 0.6.0 APK and the proof host; it
   restores their settings, not their installation state.

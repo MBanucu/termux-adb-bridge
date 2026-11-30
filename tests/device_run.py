@@ -54,10 +54,10 @@ from device_support import (
     write_json,
 )
 
-SCREENSTREAM_VERSION = "0.4.0"
+SCREENSTREAM_VERSION = "0.6.0"
 SCREENSTREAM_CLIENT_VERSION = "0.6.0"
 SCREENSTREAM_SHA256 = (
-    "525f6f39759dc0bc3048f1056410a897f02876a3cd7ff3c115e41cc1d6d92a8c"
+    "ef501f8cad16abb2da2dd3e37c88be68dd34eb5045fa6845d1ec93fd6344ed76"
 )
 
 
@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--serial", default=None, help="adb serial")
     parser.add_argument("--out", required=True, help="recorded run directory")
     parser.add_argument("--host-apk", required=True, help="debug proof-host APK")
-    parser.add_argument("--screenstream-apk", required=True, help="pinned 0.4.0 APK")
+    parser.add_argument("--screenstream-apk", required=True, help="pinned 0.6.0 APK")
     parser.add_argument("--restore-state", required=True, help="restore state.json")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     parser.add_argument("--timeout", type=float, default=DEFAULT_RESULT_TIMEOUT)
