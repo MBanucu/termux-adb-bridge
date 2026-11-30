@@ -31,4 +31,5 @@ cursor hidden with `tput civis`, mouse excluded with `x11grab -draw_mouse 0`.
 
 The Install panel (`phone-cmd` for `id -u` and `pwd`) repeats what the hero
 already shows. The `allow-external-apps` refusal is part of the RUN_COMMAND
-proof tracked as #8 and #9, which need the phone's Termux settings changed.
+proof tracked as #8 and #9; its phone run is recorded as MP4 and UI events by
+[`tests/device.sh`](../device-tier.md), not as a still.

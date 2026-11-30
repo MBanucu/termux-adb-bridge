@@ -12,6 +12,9 @@ build/
 out/
 keystore.jks
 
+# on-device run artifacts (MP4, run.json, UI events) and restore state
+tests/out/
+
 # python test bytecode
 __pycache__/
 *.pyc

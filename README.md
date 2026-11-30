@@ -179,10 +179,51 @@ artifacts. Generating those files is local and does not upload anything:
           :termux-run-command:generatePomFileForReleasePublication
 ```
 
-`CI` runs the device-free tests, the release-script tests, the contract guard and
-the publication-metadata tasks. Nothing is signed or uploaded unless
-`.github/workflows/release.yml` runs for a `v*` tag with the Central secrets;
-see [docs/publishing.md](docs/publishing.md).
+`CI` runs the device-free tests, the release-script tests, the contract guard,
+the publication-metadata tasks and compiles the on-device proof host. It also
+runs `tests/device.sh` without a phone and requires exit 3, so the device tier
+is a documented skip rather than a silent pass. Nothing is signed or uploaded
+unless `.github/workflows/release.yml` runs for a `v*` tag with the Central
+secrets; see [docs/publishing.md](docs/publishing.md).
+
+### The on-device refusal proof
+
+The JVM suites are the fast tier. The phone tier is `tests/device.sh`: it
+installs a small host APK that consumes the released
+`io.github.mbanucu:termux-run-command:0.1.0` artifact, drives the
+`RUN_COMMAND` refusals and records the run with screenstream's released
+`Run` helper.
+
+```sh
+python3 -m pip install screenstream-client==0.6.0
+gh run download --name device-host-debug --dir tests/out
+PHONE_SERIAL=<serial> \
+DEVICE_HOST_APK=tests/out/device-host-debug.apk \
+tests/device.sh
+```
+
+The phone must be unlocked, Termux must be running, and
+`allow-external-apps=true` must be set once so the suite can snapshot the exact
+file it restores. The run proves:
+
+- `allow-external-apps=false` makes Termux refuse before the command runs and
+  names the property in its result;
+- a revoked `com.termux.permission.RUN_COMMAND` makes `startService` raise a
+  `SecurityException`;
+- the success path returns `errCode=-1`, `exitCode=0` and `RESULT
+  device_test=ok`;
+- the below-0.109 version branch is an explicit skip with its reason, never a
+  fabricated pass.
+
+Termux 0.118.3 has no in-app "Allow external apps" preference; the setting is a
+line in `~/.termux/termux.properties`. The suite records the real Termux
+Settings and Android permission screens with selector-based actions, then
+toggles the property file through `RUN_COMMAND`. It does not fake the
+`tap-text "Allow external apps"` selector from the issue. The property is
+restored from an in-Termux watchdog started before it is disabled, so a host
+crash cannot strand the phone with external commands off. Exit 3 means no
+phone, not a pass. Full procedure and restore contract:
+[docs/device-tier.md](docs/device-tier.md).
 
 ### Build with Nix
 
@@ -286,9 +327,15 @@ which is already true of `adb` itself, but worth stating. Uninstall with
 | `tools/tag-version.sh` | Tag to Maven version, refusing anything but a bare `vX.Y.Z` |
 | `tools/central-publish.sh` | Signs, bundles, uploads and waits for the Central deployment |
 | `tests/run.sh` | Tag rule and portal-wait tests, with no secrets or network |
+| `tests/device.sh` | Phone tier: serial pick, pinned screenstream APK, proof-host install, exit 3 without a phone |
+| `tests/device_run.py` | Records the refusal proof and writes `device-evidence.json` |
+| `tests/device_restore.py` | Restores `termux.properties`, the RUN_COMMAND permission and an open screenstream run |
+| `tests/device_support.py` | Shared adb, host-report and property helpers; its pure parts are in the fast tier |
+| `device-host/` | Small APK using the published `termux-run-command:0.1.0`; CI compiles it, `tests/device.sh` installs it |
+| `docs/device-tier.md` | Device run procedure, the property-only toggle deviation and the restore contract |
 | `docs/publishing.md` | Maven Central setup, release sequence and failure runbook |
 | `.github/workflows/release.yml` | Publishes both modules from a `v*` tag |
-| `settings.gradle.kts`, `build.gradle.kts`, `gradle/` | Multi-module Gradle build for the library modules only |
+| `settings.gradle.kts`, `build.gradle.kts`, `gradle/` | Multi-module Gradle build for the library modules and the proof host |
 
 ## Follow-ups
 
