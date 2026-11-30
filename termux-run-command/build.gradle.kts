@@ -84,8 +84,8 @@ afterEvaluate {
                     url.set("https://github.com/MBanucu/termux-adb-bridge")
                     licenses {
                         license {
-                            name.set("MIT")
-                            url.set("https://opensource.org/licenses/MIT")
+                            name.set("GNU General Public License v3.0 or later")
+                            url.set("https://www.gnu.org/licenses/gpl-3.0-standalone.html")
                         }
                     }
                     developers {
