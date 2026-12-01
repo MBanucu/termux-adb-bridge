@@ -91,10 +91,12 @@ jobs:
             echo "- coordinates: \`io.github.mbanucu:termux-result:$version\` and \`io.github.mbanucu:termux-run-command:$version\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Same runner JDK as ci.yml. The published artifacts stay Java 8
+      # bytecode; only the JDK that runs Gradle moves.
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       # The runner already carries an Android SDK. The setup-android action
       # currently fails on `sdkmanager tools`, which no longer exists, so use
