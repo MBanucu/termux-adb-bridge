@@ -90,6 +90,43 @@ jobs:
             :termux-run-command:generatePomFileForReleasePublication \
             :termux-result:javadocJar \
             :termux-run-command:javadocJar
+      - name: Stage both publications and check every artifact
+        run: |
+          set -euo pipefail
+          version=0.0.0-ci
+          # The release job's task names and file repository, minus signing and
+          # the Central upload: a publication-wiring break must fail a pull
+          # request, not a tag that has already spent a version.
+          ./gradlew --no-daemon \
+            :termux-result:publishReleasePublicationToStagingRepository \
+            :termux-run-command:publishReleasePublicationToStagingRepository \
+            -PVERSION_NAME="$version"
+
+          # Signing is conditional on signing.keyId, so this is unsigned. The
+          # layout is the same one tools/central-publish.sh signs and uploads.
+          repo=build/m2repo/io/github/mbanucu
+          missing=0
+          for module in termux-result:jar termux-run-command:aar; do
+            name=${module%%:*}
+            ext=${module##*:}
+            dir=$repo/$name/$version
+            for file in \
+              "$dir/$name-$version.$ext" \
+              "$dir/$name-$version-sources.jar" \
+              "$dir/$name-$version-javadoc.jar" \
+              "$dir/$name-$version.pom"; do
+              if test -f "$file"; then
+                echo "ok   $file"
+              else
+                echo "::error::the staging publication is missing $file"
+                missing=$((missing + 1))
+              fi
+            done
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "$missing publication file(s) missing from build/m2repo" >&2
+            exit 1
+          fi
       - name: Compile the on-device proof host
         run: |
           ./gradlew --no-daemon \
