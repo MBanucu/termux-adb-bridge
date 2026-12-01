@@ -75,7 +75,7 @@ jobs:
           sdkmanager="$(find "$sdk/cmdline-tools" -name sdkmanager -type f | head -n 1)"
           test -n "$sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          "$sdkmanager" "platforms;android-35" "build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v6
       - name: Device-free tests and release artifacts
         run: |
@@ -89,7 +89,7 @@ jobs:
             :termux-result:generatePomFileForReleasePublication \
             :termux-run-command:generatePomFileForReleasePublication \
             :termux-result:javadocJar \
-            :termux-run-command:javadocJar
+            :termux-run-command:javaDocReleaseJar
       - name: Stage both publications and check every artifact
         run: |
           set -euo pipefail

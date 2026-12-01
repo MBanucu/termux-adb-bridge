@@ -10,6 +10,7 @@ plugins {
 android {
     namespace = "io.github.mbanucu.termux.devicetest"
     compileSdk = 35
+    buildToolsVersion = libs.versions.buildTools.get()
 
     defaultConfig {
         applicationId = "io.github.mbanucu.termux.devicetest"
@@ -43,7 +44,7 @@ android {
 // uses them to report a 0.108.0 Termux without touching the real install.
 //
 // Resolve the jar through the variant API (`androidComponents`), not the
-// deprecated `android.sdkComponents` DSL getter: AGP 8.7.3 fails to construct
+// deprecated `android.sdkComponents` DSL getter: AGP 8.x failed to construct
 // the latter inside a dependencies block. The path matches `compileSdk = 35`.
 val testMockJar = androidComponents.sdkComponents.sdkDirectory.map {
     it.file("platforms/android-35/optional/android.test.mock.jar")
