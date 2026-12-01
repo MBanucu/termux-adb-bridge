@@ -189,40 +189,58 @@ secrets; see [docs/publishing.md](docs/publishing.md).
 ### The on-device refusal proof
 
 The JVM suites are the fast tier. The phone tier is `tests/device.sh`: it
-installs a small host APK that consumes the released
-`io.github.mbanucu:termux-run-command:0.1.0` artifact, drives the
-`RUN_COMMAND` refusals and records the run with screenstream's released
-`Run` helper.
+installs a small host APK and its instrumentation APK, both consuming the
+released `io.github.mbanucu:termux-run-command:0.1.0` artifact, drives the
+`RUN_COMMAND` refusals and records the run with screenstream's released `Run`
+helper.
 
 ```sh
 python3 -m pip install screenstream-client==0.6.0
 gh run download --name device-host-debug --dir tests/out
-PHONE_SERIAL=<serial> \
+
+PHONE_SERIAL=XPLO2EEA0001541 \
 DEVICE_HOST_APK=tests/out/device-host-debug.apk \
+DEVICE_HOST_TEST_APK=tests/out/device-host-debug-androidTest.apk \
 tests/device.sh
 ```
 
 The phone must be unlocked, Termux must be running, and
 `allow-external-apps=true` must be set once so the suite can snapshot the exact
-file it restores. The run proves:
+file it restores. The run proves, with exact assertions:
 
-- `allow-external-apps=false` makes Termux refuse before the command runs and
-  names the property in its result;
-- a revoked `com.termux.permission.RUN_COMMAND` makes `startService` raise a
-  `SecurityException`;
-- the success path returns `errCode=-1`, `exitCode=0` and `RESULT
-  device_test=ok`;
-- the below-0.109 version branch is an explicit skip with its reason, never a
-  fabricated pass.
+- `allow-external-apps=false` makes Termux return `errCode=2`,
+  `exitCode=null`, no stdout/stderr and the exact 0.118.3 refusal
+  `RunCommandService requires \`allow-external-apps\` property to be set to
+  \`true\` in \`~/.termux/termux.properties\` file.`;
+- a revoked `com.termux.permission.RUN_COMMAND` makes `trySend()` return false
+  and `send()` throw a `java.lang.SecurityException` naming the permission;
+- a test-only PackageManager reporting Termux `0.108.0` makes
+  `supportsResult` false, with `0.109.0` as the true boundary; the real Termux
+  package is not replaced;
+- the success control returns `errCode=-1`, `exitCode=0` and
+  `RESULT device_test=ok`.
+
+The successful run prints:
+
+```text
+PASS allow-external-apps off: errCode=2, exitCode=null, errmsg=<exact 0.118.3 text>, summary=no RESULT line: Error Code: `2`
+PASS success: errCode=-1, exitCode=0, line=device_test=ok
+PASS missing RUN_COMMAND permission: problem=<exact>, trySend=false, send=SecurityException(com.termux.permission.RUN_COMMAND)
+PASS version gate: fake=0.108.0 supportsResult=false; 0.109.0 supportsResult=true
+```
 
 Termux 0.118.3 has no in-app "Allow external apps" preference; the setting is a
 line in `~/.termux/termux.properties`. The suite records the real Termux
 Settings and Android permission screens with selector-based actions, then
 toggles the property file through `RUN_COMMAND`. It does not fake the
-`tap-text "Allow external apps"` selector from the issue. The property is
-restored from an in-Termux watchdog started before it is disabled, so a host
-crash cannot strand the phone with external commands off. Exit 3 means no
-phone, not a pass. Full procedure and restore contract:
+`tap-text "Allow external apps"` selector from the issue.
+
+The property is restored by an in-Termux watchdog started before it is
+disabled. The host wakes it with an `/sdcard` marker after the refusal and
+verifies the exact property SHA-256; a 180-second timeout is the fallback if
+the host dies. The run also restores the original RUN_COMMAND permission and
+uninstalls the proof APKs if this run installed them. Exit 3 means no phone,
+not a pass. Full procedure, manual recovery and the restore contract:
 [docs/device-tier.md](docs/device-tier.md).
 
 ### Build with Nix

@@ -34,23 +34,25 @@ import io.github.mbanucu.termux.TermuxResult;
 /**
  * The on-device half of the refusal proof.
  *
- * <p>It is launched by adb with a scenario name and writes one JSON document
- * that {@code tests/device.sh} reads. The app is deliberately not part of the
- * published libraries: it consumes {@code io.github.mbanucu:termux-run-command}
- * from Maven Central so the proof goes through the released API.
+ * <p>It is launched by adb or by {@code RefusalProofTest} with a scenario name
+ * and writes one JSON document that the host reads. The app consumes the
+ * published {@code io.github.mbanucu:termux-run-command:0.1.0} artifact so the
+ * proof goes through the released API, not a project dependency.
  *
- * <p>The three assertions are made by Termux itself:
+ * <p>The three refusals are:
  * <ul>
- *   <li>{@code success}: the command runs and Termux returns its result;</li>
  *   <li>{@code allow_external_off}: Termux refuses before the shell starts and
- *       names {@code allow-external-apps} in the result bundle;</li>
+ *       returns the exact error bundle; the command marker does not appear;</li>
  *   <li>{@code permission_revoked}: Android refuses the service start with a
- *       {@link SecurityException} before Termux sees the intent.</li>
+ *       {@link SecurityException}; {@code trySend()} returns false and
+ *       {@code send()} throws;</li>
+ *   <li>{@code version_below_supported}: a test-only PackageManager reports
+ *       Termux 0.108.0, below the 0.109 result-bundle floor.</li>
  * </ul>
  *
- * <p>{@code version_below_supported} is always an explicit skip. The installed
- * Termux is 0.118.3; producing the below-0.109 no-result branch would mean
- * replacing the phone's Termux, which this run does not do.
+ * <p>The success scenario is the control: with the property on and the
+ * permission granted, Termux executes the command and returns a parsed
+ * {@code RESULT device_test=ok}.
  */
 public final class DeviceTestActivity extends Activity {
 
@@ -60,16 +62,50 @@ public final class DeviceTestActivity extends Activity {
     private static final String RESULT_FILE = "device-result.json";
     private static final long RESULT_TIMEOUT_MS = 20_000L;
 
+    /**
+     * Termux 0.118.3 uses {@code Errno.ERRNO_FAILED}, which is
+     * {@code Activity.RESULT_FIRST_USER + 1}, i.e. 2. This is deliberately not
+     * the library's success code (-1) and not the "minor failure" code (1).
+     */
+    public static final int ALLOW_OFF_ERR_CODE = 2;
+
+    /**
+     * The exact error bundle Termux 0.118.3 sends for a RUN_COMMAND when the
+     * property is off. The {@code %1$s} in the string resource is the API name
+     * passed by {@code RunCommandService} ({@code RunCommandService}), and the
+     * path is unexpanded by {@code TermuxFileUtils.getUnExpandedTermuxPath}.
+     */
+    public static final String ALLOW_OFF_ERRMSG =
+            "Error Code: `2`\n"
+                    + "Error Message:\n"
+                    + "```\n"
+                    + "RunCommandService requires `allow-external-apps` property "
+                    + "to be set to `true` in `~/.termux/termux.properties` file.\n"
+                    + "```\n";
+
+    /** {@link TermuxResult#summary()} for the allow-off result. */
+    public static final String ALLOW_OFF_SUMMARY = "no RESULT line: Error Code: `2`";
+
+    /** The version the test-only PackageManager reports. */
+    public static final String FAKE_OLD_VERSION = "0.108.0";
+
+    /** The first version that answers with a result bundle. */
+    public static final String RESULT_FLOOR_VERSION = "0.109.0";
+
+    /**
+     * A host-side sentence for the version gate. The library exposes
+     * {@code supportsResult}; this sentence is what a host would show, kept in
+     * the test host so it cannot be mistaken for a new library API.
+     */
+    public static final String VERSION_GATE_SENTENCE =
+            "Termux 0.108.0 is below 0.109; RUN_COMMAND cannot return a result bundle";
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private TextView statusView;
     private boolean finished;
     private String scenario;
     private JSONObject report;
     private Runnable timeout;
-    private Runnable finishRunnable;
-    private boolean sendThrew;
-    private String securityException;
-    private boolean resultReceived;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,6 +115,7 @@ public final class DeviceTestActivity extends Activity {
         statusView.setTextColor(Color.BLACK);
         statusView.setTextSize(16);
         statusView.setPadding(dp(24), dp(48), dp(24), dp(24));
+        statusView.setTextIsSelectable(true);
         setContentView(statusView);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         runScenario(getIntent());
@@ -100,18 +137,13 @@ public final class DeviceTestActivity extends Activity {
     private void runScenario(Intent intent) {
         handler.removeCallbacksAndMessages(null);
         timeout = null;
-        finishRunnable = null;
         finished = false;
-        sendThrew = false;
-        securityException = null;
-        resultReceived = false;
         scenario = intent == null ? null : intent.getStringExtra(EXTRA_SCENARIO);
 
         try {
             report = baseReport(scenario);
         } catch (JSONException e) {
             Log.e(TAG, "cannot build the report", e);
-            finish();
             return;
         }
 
@@ -128,29 +160,23 @@ public final class DeviceTestActivity extends Activity {
                         return;
                     }
                     if (!hasPermission()) return;
-                    sendWithResult(script, false);
+                    sendWithResult(script);
                     break;
                 }
                 case "success": {
                     if (!hasPermission()) return;
-                    sendWithResult("printf 'RESULT device_test=ok\\n'", false);
+                    sendWithResult("printf 'RESULT device_test=ok\\n'");
                     break;
                 }
                 case "allow_external_off": {
                     if (!hasPermission()) return;
-                    sendWithResult("printf 'DEVICE_TEST_COMMAND_RAN\\n'", false);
+                    sendWithResult("printf 'DEVICE_TEST_COMMAND_RAN\\n'");
                     break;
                 }
-                case "permission_revoked": {
-                    boolean granted = TermuxChecks.hasRunCommandPermission(this);
-                    report.put("permissionGranted", granted);
-                    if (granted) {
-                        fail("RUN_COMMAND permission is still granted; revoke it before this scenario");
-                        return;
-                    }
-                    sendWithResult("printf 'DEVICE_TEST_COMMAND_RAN\\n'", true);
+                case "permission_revoked":
+                    recordPermissionRefusal();
+                    finishReport();
                     break;
-                }
                 case "permission_state": {
                     boolean granted = TermuxChecks.hasRunCommandPermission(this);
                     report.put("permissionGranted", granted);
@@ -158,10 +184,10 @@ public final class DeviceTestActivity extends Activity {
                     finishReport();
                     break;
                 }
-                case "version_below_supported": {
+                case "version_below_supported":
                     recordVersionGate();
+                    finishReport();
                     break;
-                }
                 default:
                     fail("unknown scenario: " + scenario);
             }
@@ -172,44 +198,63 @@ public final class DeviceTestActivity extends Activity {
         }
     }
 
-    /** Records the installed version and the reason the old-Termux branch is skipped. */
+    /**
+     * Exercises the version gate at the PackageManager boundary. The real
+     * Termux is recorded as it is; the 0.108.0 context is only a stub.
+     */
     private void recordVersionGate() throws JSONException {
         boolean installed = TermuxChecks.isTermuxInstalled(this);
-        String version = TermuxChecks.termuxVersion(this);
-        int minor = TermuxContract.minorOf(version);
-        boolean supports = TermuxChecks.supportsResult(this);
+        String realVersion = TermuxChecks.termuxVersion(this);
+        boolean realSupports = TermuxChecks.supportsResult(this);
+
+        FakeTermuxContext old = new FakeTermuxContext(FAKE_OLD_VERSION);
+        FakeTermuxContext floor = new FakeTermuxContext(RESULT_FLOOR_VERSION);
+        String oldVersion = TermuxChecks.termuxVersion(old);
+        boolean oldInstalled = TermuxChecks.isTermuxInstalled(old);
+        boolean oldSupports = TermuxChecks.supportsResult(old);
+        int oldMinor = TermuxContract.minorOf(oldVersion);
+        boolean floorSupports = TermuxChecks.supportsResult(floor);
+        String gateSentence = versionGateSentence(old);
 
         JSONObject observed = new JSONObject();
         observed.put("installed", installed);
-        observed.put("termuxVersion", version);
-        observed.put("minor", minor);
-        observed.put("supportsResult", supports);
+        observed.put("realVersion", realVersion);
+        observed.put("realSupportsResult", realSupports);
+        observed.put("fakeInstalled", oldInstalled);
+        observed.put("fakeVersion", oldVersion);
+        observed.put("fakeMinor", oldMinor);
+        observed.put("fakeSupportsResult", oldSupports);
+        observed.put("boundaryVersion", RESULT_FLOOR_VERSION);
+        observed.put("boundarySupportsResult", floorSupports);
+        observed.put("gateSentence",
+                gateSentence == null ? JSONObject.NULL : gateSentence);
         report.put("observed", observed);
 
-        if (!installed) {
-            fail("Termux is not installed");
-            return;
-        }
+        addAssertion("termux_installed", installed, realVersion);
+        addAssertion("real_version_supports_result", realSupports,
+                "real=" + realVersion + " supportsResult=" + realSupports);
+        addAssertion("fake_termux_installed", oldInstalled,
+                "fake PackageManager reports " + TermuxContract.PACKAGE);
+        addAssertion("fake_version_exact", FAKE_OLD_VERSION.equals(oldVersion),
+                "termuxVersion=" + oldVersion);
+        addAssertion("fake_minor_exact", oldMinor == 108, "minor=" + oldMinor);
+        addAssertion("fake_supports_result_false", !oldSupports,
+                "supportsResult=" + oldSupports);
+        addAssertion("boundary_supports_result_true", floorSupports,
+                RESULT_FLOOR_VERSION + " supportsResult=" + floorSupports);
+        addAssertion("gate_sentence_exact",
+                VERSION_GATE_SENTENCE.equals(gateSentence),
+                gateSentence == null ? "no gate sentence" : gateSentence);
+    }
 
-        addAssertion("termux_installed", true, version);
-        addAssertion("version_observed", true,
-                "minor=" + minor + " supportsResult=" + supports);
-        report.put("status", "skipped");
-        if (minor < 0) {
-            report.put("reason",
-                    "the installed Termux version is unreadable; the below-0.109 "
-                            + "no-result branch cannot be produced without replacing the install");
-        } else if (minor >= TermuxContract.RESULT_MINOR_VERSION) {
-            report.put("reason",
-                    "installed Termux " + version + " is >= 0.109; producing the "
-                            + "below-0.109 no-result branch would replace the phone's Termux, "
-                            + "so this run records an explicit skip");
-        } else {
-            report.put("reason",
-                    "installed Termux " + version + " is below 0.109; this run records "
-                            + "the version gate but does not assert the no-result branch");
-        }
-        finishReport();
+    /**
+     * The host sentence for a version below the result floor. Kept here rather
+     * than in the library: the library's contract is {@code supportsResult}.
+     */
+    static String versionGateSentence(android.content.Context context) {
+        if (TermuxChecks.supportsResult(context)) return null;
+        return "Termux " + TermuxChecks.termuxVersion(context)
+                + " is below 0.109; RUN_COMMAND cannot return a result bundle";
     }
 
     private boolean hasPermission() {
@@ -229,8 +274,73 @@ public final class DeviceTestActivity extends Activity {
         return true;
     }
 
-    private void sendWithResult(String script, boolean expectSecurityException)
-            throws JSONException {
+    /**
+     * The missing-permission refusal is Android's, not Termux's: the service is
+     * protected by a dangerous permission, so {@code startService} throws
+     * synchronously and no result can arrive. Both library entry points are
+     * checked: {@code trySend()} must turn the throw into false, and
+     * {@code send()} must let the SecurityException out.
+     */
+    private void recordPermissionRefusal() throws JSONException {
+        boolean granted = TermuxChecks.hasRunCommandPermission(this);
+        String problem = TermuxChecks.problem(this);
+        String grant = TermuxChecks.grantCommand(this);
+        JSONObject observed = new JSONObject();
+        observed.put("permissionGranted", granted);
+        observed.put("problem", problem == null ? JSONObject.NULL : problem);
+        observed.put("grantCommand", grant);
+        observed.put("resultReceived", false);
+        report.put("permissionGranted", granted);
+        report.put("observed", observed);
+
+        if (granted) {
+            fail("RUN_COMMAND permission is still granted; revoke it before this scenario");
+            return;
+        }
+
+        addAssertion("permission_not_granted", true, "checkPermission=DENIED");
+        addAssertion("problem_exact",
+                expectedProblem().equals(problem),
+                problem == null ? "null" : problem);
+        addAssertion("grant_command_exact",
+                expectedGrantCommand().equals(grant),
+                grant);
+
+        TermuxCommand command = build("printf 'DEVICE_TEST_COMMAND_RAN\\n'");
+        boolean trySendReturned = command.trySend();
+        observed.put("trySendReturned", trySendReturned);
+        addAssertion("try_send_false", !trySendReturned,
+                "trySend=" + trySendReturned);
+
+        try {
+            command.send();
+            observed.put("sendThrew", false);
+            addAssertion("send_threw", false,
+                    "send() returned although the permission is not granted");
+        } catch (SecurityException e) {
+            String message = e.getMessage() == null ? "" : e.getMessage();
+            observed.put("sendThrew", true);
+            observed.put("securityException",
+                    e.getClass().getName() + ": " + message);
+            addAssertion("send_threw_security_exception", true,
+                    firstLine(message));
+            addAssertion("exception_names_permission",
+                    message.contains(TermuxContract.PERMISSION_RUN_COMMAND),
+                    firstLine(message));
+        }
+    }
+
+    private String expectedProblem() {
+        return "missing " + TermuxContract.PERMISSION_RUN_COMMAND
+                + "; run: adb shell " + expectedGrantCommand();
+    }
+
+    private String expectedGrantCommand() {
+        return "pm grant " + getPackageName() + " "
+                + TermuxContract.PERMISSION_RUN_COMMAND;
+    }
+
+    private void sendWithResult(String script) throws JSONException {
         TermuxCommand command = build(script);
         timeout = () -> {
             if (!finished) {
@@ -247,34 +357,15 @@ public final class DeviceTestActivity extends Activity {
 
         try {
             command.send(result -> onResult(result));
-            if (expectSecurityException) {
-                handler.removeCallbacks(timeout);
-                try {
-                    addAssertion("start_service_threw", false,
-                            "startService returned although the permission is not granted");
-                } catch (JSONException ignored) {
-                    // fail() still writes the reason below.
-                }
-                fail("expected a SecurityException for the missing RUN_COMMAND permission");
-            }
         } catch (RuntimeException e) {
             handler.removeCallbacks(timeout);
-            sendThrew = true;
-            securityException = e.getClass().getName() + ": " + e.getMessage();
-            putException(e);
-            if (expectSecurityException) {
-                assertPermissionRefusal(e);
-                finishReport();
-            } else {
-                fail("send threw: " + securityException);
-            }
+            fail("send threw: " + e.getClass().getName() + ": " + e.getMessage());
         }
     }
 
     private void onResult(TermuxResult result) {
         if (finished) return;
         if (timeout != null) handler.removeCallbacks(timeout);
-        resultReceived = true;
         try {
             putResult(result);
             assertResult(result);
@@ -291,66 +382,68 @@ public final class DeviceTestActivity extends Activity {
                 addAssertion("result_received", true, "Termux answered");
                 addAssertion("err_ok", result.errCode == TermuxContract.ERR_OK,
                         "errCode=" + result.errCode);
-                addAssertion("exit_zero", result.exitCode != null && result.exitCode == 0,
+                addAssertion("exit_zero",
+                        result.exitCode != null && result.exitCode == 0,
                         "exitCode=" + result.exitCode);
                 break;
             case "success":
                 addAssertion("result_received", true, "Termux answered");
                 addAssertion("err_ok", result.errCode == TermuxContract.ERR_OK,
                         "errCode=" + result.errCode);
-                addAssertion("exit_zero", result.exitCode != null && result.exitCode == 0,
+                addAssertion("exit_zero",
+                        result.exitCode != null && result.exitCode == 0,
                         "exitCode=" + result.exitCode);
-                addAssertion("result_line",
+                addAssertion("ok", result.ok(), "ok()=" + result.ok());
+                addAssertion("line_exact", "device_test=ok".equals(result.line),
+                        "line=" + result.line);
+                addAssertion("value_exact",
                         "ok".equals(result.values.get("device_test")),
                         "device_test=" + result.values.get("device_test"));
+                addAssertion("stdout_exact",
+                        "RESULT device_test=ok\n".equals(result.stdout),
+                        snippet(result.stdout));
+                addAssertion("stderr_empty", result.stderr.isEmpty(),
+                        snippet(result.stderr));
+                addAssertion("errmsg_empty", result.errmsg.isEmpty(),
+                        snippet(result.errmsg));
                 break;
-            case "allow_external_off": {
-                String errmsg = result.errmsg == null ? "" : result.errmsg;
-                String stdout = result.stdout == null ? "" : result.stdout;
+            case "allow_external_off":
                 addAssertion("result_received", true, "Termux answered");
-                addAssertion("termux_refused", result.errCode != TermuxContract.ERR_OK,
+                addAssertion("err_code_exact",
+                        result.errCode == ALLOW_OFF_ERR_CODE,
                         "errCode=" + result.errCode);
-                addAssertion("allow_external_apps_named",
-                        errmsg.contains(TermuxContract.ALLOW_EXTERNAL_APPS_KEY),
-                        errmsg);
-                addAssertion("no_exit_code", result.exitCode == null,
+                addAssertion("exit_code_null", result.exitCode == null,
                         "exitCode=" + result.exitCode);
+                addAssertion("stdout_empty", result.stdout.isEmpty(),
+                        snippet(result.stdout));
+                addAssertion("stderr_empty", result.stderr.isEmpty(),
+                        snippet(result.stderr));
+                addAssertion("line_null", result.line == null,
+                        "line=" + result.line);
+                addAssertion("ok_false", !result.ok(), "ok()=" + result.ok());
+                addAssertion("errmsg_exact",
+                        ALLOW_OFF_ERRMSG.equals(result.errmsg),
+                        snippet(result.errmsg));
+                addAssertion("summary_exact",
+                        ALLOW_OFF_SUMMARY.equals(result.summary()),
+                        result.summary());
+                addAssertion("values_empty", result.values.isEmpty(),
+                        result.values.toString());
                 addAssertion("command_did_not_run",
-                        !stdout.contains("DEVICE_TEST_COMMAND_RAN"),
-                        "stdout=" + firstLine(stdout));
+                        !result.stdout.contains("DEVICE_TEST_COMMAND_RAN"),
+                        snippet(result.stdout));
                 break;
-            }
             default:
                 addAssertion("result_received", false,
                         "unexpected result for scenario " + scenario);
         }
     }
 
-    private void assertPermissionRefusal(RuntimeException exception) {
-        boolean security = exception instanceof SecurityException;
-        String message = exception.getMessage() == null ? "" : exception.getMessage();
-        try {
-            addAssertion("permission_not_granted",
-                    !TermuxChecks.hasRunCommandPermission(this),
-                    "checkPermission=" + TermuxChecks.hasRunCommandPermission(this));
-            addAssertion("start_service_threw", sendThrew, securityException);
-            addAssertion("security_exception", security,
-                    exception.getClass().getName());
-            addAssertion("refusal_names_permission",
-                    message.contains(TermuxContract.PERMISSION_RUN_COMMAND)
-                            || message.contains("Permission Denial"),
-                    firstLine(message));
-        } catch (JSONException e) {
-            Log.e(TAG, "cannot record permission assertions", e);
-        }
-    }
-
     private void putResult(TermuxResult result) throws JSONException {
         JSONObject observed = report.optJSONObject("observed");
         if (observed == null) observed = new JSONObject();
-        observed.put("sendThrew", sendThrew);
-        observed.put("securityException",
-                securityException == null ? JSONObject.NULL : securityException);
+        observed.put("sendThrew", false);
+        observed.put("securityException", JSONObject.NULL);
         observed.put("resultReceived", true);
         observed.put("errCode", result.errCode);
         observed.put("errmsg", result.errmsg);
@@ -359,6 +452,8 @@ public final class DeviceTestActivity extends Activity {
         observed.put("stdout", result.stdout);
         observed.put("stderr", result.stderr);
         observed.put("line", result.line == null ? JSONObject.NULL : result.line);
+        observed.put("summary", result.summary());
+        observed.put("ok", result.ok());
         JSONObject values = new JSONObject();
         for (Map.Entry<String, String> entry : result.values.entrySet()) {
             values.put(entry.getKey(), entry.getValue());
@@ -366,22 +461,6 @@ public final class DeviceTestActivity extends Activity {
         observed.put("values", values);
         observed.put("atElapsedMs", SystemClock.elapsedRealtime());
         report.put("observed", observed);
-    }
-
-    private void putException(RuntimeException exception) {
-        try {
-            JSONObject observed = report.optJSONObject("observed");
-            if (observed == null) observed = new JSONObject();
-            observed.put("sendThrew", true);
-            observed.put("securityException", securityException);
-            observed.put("resultReceived", false);
-            observed.put("permissionGranted",
-                    TermuxChecks.hasRunCommandPermission(this));
-            observed.put("exception", exception.getClass().getName());
-            report.put("observed", observed);
-        } catch (JSONException e) {
-            Log.e(TAG, "cannot record the send exception", e);
-        }
     }
 
     private JSONObject baseReport(String scenarioName) throws JSONException {
@@ -454,20 +533,20 @@ public final class DeviceTestActivity extends Activity {
             report.put("finishedAt", isoNow());
             writeReport();
             statusView.setText(displayText());
+            Log.i(TAG, displayText().replace('\n', ' '));
         } catch (JSONException e) {
             Log.e(TAG, "cannot finish the report", e);
         }
         finished = true;
-        finishRunnable = this::finish;
-        handler.postDelayed(finishRunnable, 2_000L);
+        // Deliberately no finish(): the PASS/FAIL screen is the recorded
+        // evidence and the next scenario replaces it. The system back key or
+        // the end of the instrumentation leaves the app normally.
     }
 
-    /** What the recording shows: status, scenario, and the exact refusal text. */
+    /** What the recording shows: verdict, scenario, and the exact refusal. */
     private String displayText() {
         StringBuilder text = new StringBuilder();
-        text.append(report.optString("status", "?").toUpperCase(Locale.US))
-                .append("\n\n")
-                .append(scenario)
+        text.append(verdict()).append(' ').append(scenarioLabel())
                 .append("\n\n");
         String reason = report.optString("reason", "");
         if (!reason.isEmpty()) text.append(reason).append("\n\n");
@@ -475,15 +554,50 @@ public final class DeviceTestActivity extends Activity {
         if (observed != null) {
             String errmsg = observed.optString("errmsg", "");
             if (!errmsg.isEmpty()) text.append(errmsg).append("\n\n");
+            String problem = observed.optString("problem", "");
+            if (!problem.isEmpty()) text.append(problem).append("\n\n");
             String security = observed.optString("securityException", "");
             if (!security.isEmpty()) text.append(security).append("\n\n");
+            String gate = observed.optString("gateSentence", "");
+            if (!gate.isEmpty()) text.append(gate).append("\n\n");
+            String summary = observed.optString("summary", "");
+            if (!summary.isEmpty()) {
+                text.append("summary: ").append(summary).append('\n');
+            }
             if (observed.has("exitCode") && !observed.isNull("exitCode")) {
-                text.append("exitCode=").append(observed.optInt("exitCode")).append('\n');
+                text.append("exitCode=").append(observed.optInt("exitCode"))
+                        .append('\n');
             }
             String stdout = observed.optString("stdout", "");
             if (!stdout.isEmpty()) text.append(firstLine(stdout)).append('\n');
         }
-        return text.toString();
+        return text.toString().trim();
+    }
+
+    private String verdict() {
+        String status = report.optString("status", "?");
+        if ("passed".equals(status)) return "PASS";
+        if ("failed".equals(status)) return "FAIL";
+        return status.toUpperCase(Locale.US);
+    }
+
+    private String scenarioLabel() {
+        switch (scenario == null ? "" : scenario) {
+            case "allow_external_off":
+                return "allow-external-apps off";
+            case "permission_revoked":
+                return "missing RUN_COMMAND permission";
+            case "version_below_supported":
+                return "version below 0.109";
+            case "success":
+                return "success";
+            case "exec":
+                return "exec";
+            case "permission_state":
+                return "permission state";
+            default:
+                return String.valueOf(scenario);
+        }
     }
 
     private void writeReport() {
@@ -531,6 +645,12 @@ public final class DeviceTestActivity extends Activity {
         } catch (IllegalArgumentException e) {
             return null;
         }
+    }
+
+    private static String snippet(String value) {
+        if (value == null) return "null";
+        String text = value.replace("\r\n", "\n").replace('\r', '\n');
+        return text.length() <= 300 ? text : text.substring(0, 300) + "...";
     }
 
     private static String firstLine(String value) {

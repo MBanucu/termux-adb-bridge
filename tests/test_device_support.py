@@ -27,6 +27,72 @@ def report(scenario, *, status="passed", observed=None, permission=True):
     }
 
 
+def allow_off_report(**overrides):
+    observed = {
+        "errCode": ds.ALLOW_OFF_ERR_CODE,
+        "exitCode": None,
+        "stdout": "",
+        "stderr": "",
+        "line": None,
+        "ok": False,
+        "errmsg": ds.ALLOW_OFF_ERRMSG,
+        "summary": ds.ALLOW_OFF_SUMMARY,
+        "values": {},
+    }
+    observed.update(overrides)
+    return report("allow_external_off", observed=observed)
+
+
+def permission_report(**overrides):
+    observed = {
+        "permissionGranted": False,
+        "problem": ds.PERMISSION_PROBLEM,
+        "grantCommand": ds.GRANT_COMMAND,
+        "trySendReturned": False,
+        "sendThrew": True,
+        "resultReceived": False,
+        "securityException": (
+            "java.lang.SecurityException: Permission Denial: starting Intent "
+            "{ act=com.termux.RUN_COMMAND } requires "
+            "com.termux.permission.RUN_COMMAND"
+        ),
+    }
+    observed.update(overrides)
+    return report("permission_revoked", observed=observed, permission=False)
+
+
+def success_report(**overrides):
+    observed = {
+        "errCode": -1,
+        "exitCode": 0,
+        "ok": True,
+        "line": "device_test=ok",
+        "values": {"device_test": "ok"},
+        "stdout": "RESULT device_test=ok\n",
+        "stderr": "",
+        "errmsg": "",
+    }
+    observed.update(overrides)
+    return report("success", observed=observed)
+
+
+def version_report(**overrides):
+    observed = {
+        "installed": True,
+        "realVersion": "0.118.3",
+        "realSupportsResult": True,
+        "fakeInstalled": True,
+        "fakeVersion": ds.FAKE_OLD_VERSION,
+        "fakeMinor": 108,
+        "fakeSupportsResult": False,
+        "boundaryVersion": ds.RESULT_FLOOR_VERSION,
+        "boundarySupportsResult": True,
+        "gateSentence": ds.VERSION_GATE_SENTENCE,
+    }
+    observed.update(overrides)
+    return report("version_below_supported", observed=observed)
+
+
 class AllowExternalParserTest(unittest.TestCase):
     def test_true_and_false(self):
         self.assertTrue(ds.allow_external_apps("allow-external-apps=true\n"))
@@ -49,110 +115,152 @@ class AllowExternalParserTest(unittest.TestCase):
         self.assertTrue(ds.allow_external_apps(text))
 
 
-class RefusalAssertionTest(unittest.TestCase):
-    def test_allow_external_refusal(self):
-        payload = report(
-            "allow_external_off",
-            observed={
-                "errmsg": (
-                    "com.termux requires `allow-external-apps` property to be set "
-                    "to `true` in `/data/data/com.termux/files/home/.termux/"
-                    "termux.properties` file."
-                ),
-                "exitCode": None,
-                "stdout": "",
-            },
-        )
-        ds.check_allow_external_off(payload)
+class AllowExternalAssertionTest(unittest.TestCase):
+    def test_exact_refusal(self):
+        ds.check_allow_external_off(allow_off_report())
 
-    def test_allow_external_refusal_must_name_the_property(self):
-        payload = report(
-            "allow_external_off",
-            observed={"errmsg": "permission denied", "exitCode": None, "stdout": ""},
-        )
+    def test_wrong_error_code_is_rejected(self):
         with self.assertRaises(ds.DeviceError):
-            ds.check_allow_external_off(payload)
+            ds.check_allow_external_off(allow_off_report(errCode=1))
 
-    def test_allow_external_refusal_must_not_run_the_command(self):
-        payload = report(
-            "allow_external_off",
-            observed={
-                "errmsg": "allow-external-apps must be true",
-                "exitCode": None,
-                "stdout": "DEVICE_TEST_COMMAND_RAN\n",
-            },
-        )
+    def test_wrong_errmsg_is_rejected(self):
         with self.assertRaises(ds.DeviceError):
-            ds.check_allow_external_off(payload)
+            ds.check_allow_external_off(
+                allow_off_report(
+                    errmsg=(
+                        "RUN_COMMAND requires `allow-external-apps` property to "
+                        "be set to `true`"
+                    )
+                )
+            )
 
-    def test_permission_refusal(self):
-        payload = report(
-            "permission_revoked",
-            observed={
-                "resultReceived": False,
-                "securityException": (
-                    "java.lang.SecurityException: Permission Denial: starting "
-                    "Intent { ... } requires com.termux.permission.RUN_COMMAND"
-                ),
-            },
-            permission=False,
-        )
-        ds.check_permission_refused(payload)
-
-    def test_permission_refusal_needs_security_exception(self):
-        payload = report(
-            "permission_revoked",
-            observed={"resultReceived": False, "securityException": "timeout"},
-            permission=False,
-        )
+    def test_exit_code_must_be_absent(self):
         with self.assertRaises(ds.DeviceError):
-            ds.check_permission_refused(payload)
+            ds.check_allow_external_off(allow_off_report(exitCode=1))
 
-    def test_success(self):
-        payload = report(
-            "success",
-            observed={
-                "errCode": -1,
-                "exitCode": 0,
-                "values": {"device_test": "ok"},
-            },
-        )
-        ds.check_success(payload)
-
-    def test_version_skip_needs_reason(self):
-        payload = report(
-            "version_below_supported",
-            status="skipped",
-            observed={"termuxVersion": "0.118.3", "minor": 118, "supportsResult": True},
-        )
-        payload["reason"] = (
-            "installed Termux 0.118.3 is >= 0.109; producing the below-0.109 "
-            "no-result branch would replace the phone's Termux"
-        )
-        ds.check_version_skip(payload)
-
-        payload["reason"] = ""
+    def test_command_must_not_have_run(self):
         with self.assertRaises(ds.DeviceError):
-            ds.check_version_skip(payload)
+            ds.check_allow_external_off(
+                allow_off_report(stdout="DEVICE_TEST_COMMAND_RAN\n")
+            )
 
-    def test_version_skip_records_a_consistent_gate(self):
-        payload = report(
-            "version_below_supported",
-            status="skipped",
-            observed={"termuxVersion": "0.108.0", "minor": 108, "supportsResult": False},
+    def test_summary_must_match(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_allow_external_off(
+                allow_off_report(summary="no RESULT line")
+            )
+
+
+class PermissionAssertionTest(unittest.TestCase):
+    def test_exact_refusal(self):
+        ds.check_permission_refused(permission_report())
+
+    def test_problem_must_match(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_permission_refused(
+                permission_report(problem="missing RUN_COMMAND permission")
+            )
+
+    def test_try_send_must_be_false(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_permission_refused(permission_report(trySendReturned=True))
+
+    def test_send_must_throw(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_permission_refused(permission_report(sendThrew=False))
+
+    def test_exception_must_name_the_permission(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_permission_refused(
+                permission_report(
+                    securityException="java.lang.SecurityException: denied"
+                )
+            )
+
+    def test_permission_must_still_be_revoked(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_permission_refused(
+                permission_report(permissionGranted=True)
+            )
+
+
+class SuccessAssertionTest(unittest.TestCase):
+    def test_exact_success(self):
+        ds.check_success(success_report())
+
+    def test_result_line_must_match(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_success(success_report(line="device_test=maybe"))
+
+    def test_stdout_must_match(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_success(success_report(stdout="noise\nRESULT device_test=ok\n"))
+
+    def test_ok_must_be_true(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_success(success_report(ok=False))
+
+
+class VersionGateAssertionTest(unittest.TestCase):
+    def test_exact_gate(self):
+        ds.check_version_gate(version_report())
+
+    def test_fake_version_must_be_0_108_0(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_version_gate(version_report(fakeVersion="0.118.3"))
+
+    def test_fake_supports_result_must_be_false(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_version_gate(version_report(fakeSupportsResult=True))
+
+    def test_boundary_must_support(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_version_gate(version_report(boundarySupportsResult=False))
+
+    def test_gate_sentence_must_match(self):
+        with self.assertRaises(ds.DeviceError):
+            ds.check_version_gate(version_report(gateSentence="too old"))
+
+
+class InstrumentationOutputTest(unittest.TestCase):
+    def test_one_passing_test(self):
+        self.assertTrue(
+            ds.instrumentation_output_ok(
+                "INSTRUMENTATION_STATUS_CODE: 1\n"
+                "INSTRUMENTATION_STATUS_CODE: 0\n"
+                "OK (1 test)\n"
+            )
         )
-        payload["reason"] = "installed Termux 0.108.0 is below 0.109"
-        ds.check_version_skip(payload)
 
-        payload["observed"]["supportsResult"] = True
-        with self.assertRaises(ds.DeviceError):
-            ds.check_version_skip(payload)
+    def test_failure_is_rejected(self):
+        self.assertFalse(
+            ds.instrumentation_output_ok(
+                "FAILURES!!!\nTests run: 1, Failures: 1\n"
+            )
+        )
+        self.assertFalse(ds.instrumentation_output_ok("OK (2 tests)"))
 
-    def test_a_failed_assertion_is_not_a_pass(self):
-        payload = report("success")
-        payload["assertions"][0]["ok"] = False
-        with self.assertRaises(ds.DeviceError):
-            ds.check_scenario(payload, "success")
+    def test_no_tests_is_rejected(self):
+        self.assertFalse(ds.instrumentation_output_ok("OK (0 tests)"))
+
+
+class WatchdogScriptTest(unittest.TestCase):
+    def test_watchdog_waits_for_the_host_signal_and_restores_bytes(self):
+        original = b"allow-external-apps=true\n"
+        script = ds._watchdog_script(original, 120, "/sdcard/Download/run-1")
+        self.assertIn('MARKER=\'/sdcard/Download/run-1\'', script)
+        self.assertIn('"$MARKER/restore"', script)
+        self.assertIn('"$MARKER/restored"', script)
+        self.assertIn("while [ \"$i\" -lt 120 ]", script)
+        self.assertIn(ds.base64.b64encode(original).decode("ascii"), script)
+        self.assertIn("trap 'restore' INT TERM HUP", script)
+
+    def test_restore_script_is_byte_exact(self):
+        original = b"# x\r\nallow-external-apps=true\r\n"
+        script = ds._watchdog_restore_script(original)
+        self.assertIn(ds.base64.b64encode(original).decode("ascii"), script)
+        self.assertIn("base64 -d", script)
+        self.assertIn("sha256sum", script)
 
 
 class PropertyTest(unittest.TestCase):

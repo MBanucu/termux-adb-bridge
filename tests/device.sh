@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Record the RUN_COMMAND refusal proof on one phone.
 #
-#   DEVICE_HOST_APK=tests/out/device-host-debug.apk tests/device.sh
+#   DEVICE_HOST_APK=tests/out/device-host-debug.apk \
+#   DEVICE_HOST_TEST_APK=tests/out/device-host-debug-androidTest.apk \
+#   tests/device.sh
 #
 # The fast tier is the host JVM suite (`./gradlew :termux-result:test
 # :termux-run-command:test`). This tier needs a real phone, a running Termux
@@ -10,7 +12,8 @@
 # Before touching the phone run `phone-prepare --json --stay-on` (AGENTS.md)
 # and leave the device unlocked. Termux must have allow-external-apps=true
 # once so the suite can snapshot the exact file it will restore; the run
-# turns it off, proves the refusal, and puts it back.
+# turns it off, proves the refusal, and puts it back. A Termux-side watchdog
+# restores on a host-created /sdcard signal (with a timeout fallback).
 set -euo pipefail
 # The restore state holds the exact bytes of Termux's private properties file.
 umask 077
@@ -30,11 +33,13 @@ Environment:
   PHONE_SERIAL / ANDROID_SERIAL  pick one adb transport
   DEVICE_HOST_APK                debug proof-host APK
                                  (default: device-host/build/outputs/apk/debug/device-host-debug.apk)
+  DEVICE_HOST_TEST_APK           debug instrumentation APK
+                                 (default: device-host/build/outputs/apk/androidTest/debug/device-host-debug-androidTest.apk)
   SCREENSTREAM_APK               local pinned 0.6.0 APK
   ADB                            adb executable (default: adb)
   RUN_ID                         run folder name (default: UTC timestamp-pid)
   DEVICE_TIMEOUT                 host result timeout in seconds (default: 30)
-  DEVICE_WATCHDOG_DELAY          in-Termux restore delay in seconds (default: 35)
+  DEVICE_WATCHDOG_TIMEOUT        in-Termux restore fallback in seconds (default: 180)
 
 Exit codes: 0 passed, 1 test or restore failed, 2 setup error,
             3 no authorized adb device (a documented skip, never a pass).
@@ -91,14 +96,19 @@ RESTORE_STATE="$RESTORE_DIR/state.json"
 mkdir -p "$OUT" "$RESTORE_DIR"
 
 HOST_APK="${DEVICE_HOST_APK:-${HOST_APK:-$ROOT/device-host/build/outputs/apk/debug/device-host-debug.apk}}"
-if [ ! -f "$HOST_APK" ]; then
+HOST_TEST_APK="${DEVICE_HOST_TEST_APK:-${HOST_TEST_APK:-$ROOT/device-host/build/outputs/apk/androidTest/debug/device-host-debug-androidTest.apk}}"
+if [ ! -f "$HOST_APK" ] || [ ! -f "$HOST_TEST_APK" ]; then
   cat >&2 <<EOF
-error: the proof-host APK is missing: $HOST_APK
-  Download the CI artifact:
+error: the proof APK is missing:
+  host: $HOST_APK
+  test: $HOST_TEST_APK
+  Download the CI artifacts:
     gh run download --name device-host-debug --dir tests/out
-    DEVICE_HOST_APK=tests/out/device-host-debug.apk tests/device.sh
-  Or build it on a host with an Android SDK:
-    ./gradlew :device-host:assembleDebug
+    DEVICE_HOST_APK=tests/out/device-host-debug.apk \\
+    DEVICE_HOST_TEST_APK=tests/out/device-host-debug-androidTest.apk \\
+    tests/device.sh
+  Or build them on a host with an Android SDK:
+    ./gradlew :device-host:assembleDebug :device-host:assembleDebugAndroidTest
 EOF
   exit 2
 fi
@@ -200,6 +210,7 @@ trap 'exit 143' TERM
 echo "device tier: serial=$SERIAL"
 echo "             run=$OUT"
 echo "             host=$HOST_APK"
+echo "             test=$HOST_TEST_APK"
 echo "note: the phone must be unlocked and Termux running; phone-prepare --json --stay-on first." >&2
 
 set +e
@@ -207,11 +218,12 @@ python3 "$ROOT/tests/device_run.py" \
   --serial "$SERIAL" \
   --out "$OUT" \
   --host-apk "$HOST_APK" \
+  --host-test-apk "$HOST_TEST_APK" \
   --screenstream-apk "$SS_APK" \
   --restore-state "$RESTORE_STATE" \
   --adb "$ADB" \
   --timeout "${DEVICE_TIMEOUT:-30}" \
-  --watchdog-delay "${DEVICE_WATCHDOG_DELAY:-35}"
+  --watchdog-timeout "${DEVICE_WATCHDOG_TIMEOUT:-180}"
 rc=$?
 set -e
 exit "$rc"

@@ -91,11 +91,21 @@ jobs:
             :termux-result:javadocJar \
             :termux-run-command:javadocJar
       - name: Compile the on-device proof host
-        run: ./gradlew --no-daemon :device-host:assembleDebug
-      - name: Upload the proof-host APK
+        run: |
+          ./gradlew --no-daemon \
+            :device-host:assembleDebug \
+            :device-host:assembleDebugAndroidTest
+      - name: Stage the proof APKs under their download names
+        run: |
+          mkdir -p build/device-host
+          cp device-host/build/outputs/apk/debug/device-host-debug.apk \
+             build/device-host/device-host-debug.apk
+          cp device-host/build/outputs/apk/androidTest/debug/device-host-debug-androidTest.apk \
+             build/device-host/device-host-debug-androidTest.apk
+      - name: Upload the proof-host APKs
         uses: actions/upload-artifact@v4
         with:
           name: device-host-debug
-          path: device-host/build/outputs/apk/debug/device-host-debug.apk
+          path: build/device-host/
           if-no-files-found: error
           retention-days: 14
