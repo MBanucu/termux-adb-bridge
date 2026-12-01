@@ -195,7 +195,7 @@ released `io.github.mbanucu:termux-run-command:0.1.0` artifact, drives the
 helper.
 
 ```sh
-python3 -m pip install screenstream-client==0.6.0
+python3 -m pip install screenstream-client==0.6.1
 gh run download --name device-host-debug --dir tests/out
 
 PHONE_SERIAL=XPLO2EEA0001541 \

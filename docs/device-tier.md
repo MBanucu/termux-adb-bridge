@@ -66,8 +66,8 @@ preference, the `expect-gone` note tells us to revisit this.
 - Termux has storage access (`termux-setup-storage`) if the host-signal
   watchdog should use `/sdcard`. Without it the watchdog still restores on its
   timeout, but the run records a note.
-- `screenstream-client==0.6.0` is installed:
-  `python3 -m pip install screenstream-client==0.6.0`.
+- `screenstream-client==0.6.1` is installed:
+  `python3 -m pip install screenstream-client==0.6.1`.
 - CI uploads both proof APKs as the `device-host-debug` artifact:
   `gh run download --name device-host-debug --dir tests/out`
   or build them on a host with
@@ -89,8 +89,8 @@ tests/device.sh
 
 Without `PHONE_SERIAL` the script uses the only device, or prefers the USB
 transport when USB and Wi-Fi are both attached. It downloads the pinned
-screenstream 0.6.0 APK and checks
-`ef501f8cad16abb2da2dd3e37c88be68dd34eb5045fa6845d1ec93fd6344ed76`
+screenstream 0.6.1 APK and checks
+`2ca2d8f44524eac1ce7bf28cef43727cea139a72ee0a8968e3d423db39413efc`
 before installing it.
 
 The successful run prints these exact PASS lines (they are also written to
@@ -209,7 +209,7 @@ contains only their SHA-256.
   uses `pm`; the screen recording is evidence, not the switch that changes it.
 - The screen recording captures the phone screen for the duration of the run.
   Notifications visible then are in the MP4.
-- The helper installs the pinned screenstream 0.6.0 APK and the proof host; it
+- The helper installs the pinned screenstream 0.6.1 APK and the proof host; it
   restores their settings, not the screenstream installation state.
 
 ## CI

@@ -20,9 +20,9 @@ umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ADB="${ADB:-adb}"
-SCREENSTREAM_VERSION="0.6.0"
-SCREENSTREAM_CLIENT_VERSION="0.6.0"
-SCREENSTREAM_SHA256="ef501f8cad16abb2da2dd3e37c88be68dd34eb5045fa6845d1ec93fd6344ed76"
+SCREENSTREAM_VERSION="0.6.1"
+SCREENSTREAM_CLIENT_VERSION="0.6.1"
+SCREENSTREAM_SHA256="2ca2d8f44524eac1ce7bf28cef43727cea139a72ee0a8968e3d423db39413efc"
 SCREENSTREAM_URL="https://github.com/MBanucu/screenstream/releases/download/v${SCREENSTREAM_VERSION}/screenstream-${SCREENSTREAM_VERSION}.apk"
 
 usage() {
@@ -35,7 +35,7 @@ Environment:
                                  (default: device-host/build/outputs/apk/debug/device-host-debug.apk)
   DEVICE_HOST_TEST_APK           debug instrumentation APK
                                  (default: device-host/build/outputs/apk/androidTest/debug/device-host-debug-androidTest.apk)
-  SCREENSTREAM_APK               local pinned 0.6.0 APK
+  SCREENSTREAM_APK               local pinned 0.6.1 APK
   ADB                            adb executable (default: adb)
   RUN_ID                         run folder name (default: UTC timestamp-pid)
   DEVICE_TIMEOUT                 host result timeout in seconds (default: 30)
