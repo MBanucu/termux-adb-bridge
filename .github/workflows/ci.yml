@@ -62,10 +62,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # The runner uses JDK 21 LTS; the modules still emit Java 8 bytecode so
+      # the artifacts run on every Android host.
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"
       # The runner already carries an Android SDK. The setup-android action
       # currently fails on `sdkmanager tools`, which no longer exists, so use
       # the preinstalled sdkmanager directly.
