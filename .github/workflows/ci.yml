@@ -13,7 +13,7 @@ jobs:
     name: RUN_COMMAND contract guard
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fail if an extra key was re-typed outside the library
         run: bash scripts/check-run-command-constants.sh
 
@@ -21,7 +21,7 @@ jobs:
     name: Vendored build tool pin
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # build.sh is the shared tool, vendored at a tag: the checksums make
       # "the same tool" true rather than "a tool copied once".
       - name: The vendored copy is the pinned release
@@ -31,7 +31,7 @@ jobs:
     name: Release and device tooling
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # No JDK, no secrets and no network: the tag rule and the portal wait
       # contract are plain shell, with a stub curl for the releases list.
       - name: Shell syntax
@@ -61,8 +61,8 @@ jobs:
     name: Gradle modules and publication metadata
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
@@ -76,7 +76,7 @@ jobs:
           test -n "$sdkmanager"
           yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
           "$sdkmanager" "platforms;android-35" "build-tools;35.0.0"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Device-free tests and release artifacts
         run: |
           # termux-result is a plain Java module, so it has `assemble` (JAR,
@@ -103,7 +103,7 @@ jobs:
           cp device-host/build/outputs/apk/androidTest/debug/device-host-debug-androidTest.apk \
              build/device-host/device-host-debug-androidTest.apk
       - name: Upload the proof-host APKs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: device-host-debug
           path: build/device-host/
