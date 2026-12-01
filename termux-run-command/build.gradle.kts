@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "io.github.mbanucu.termux"
     compileSdk = 35
+    buildToolsVersion = libs.versions.buildTools.get()
 
     defaultConfig {
         minSdk = 21
@@ -27,6 +28,7 @@ android {
     publishing {
         singleVariant("release") {
             withSourcesJar()
+            withJavadocJar()
         }
     }
 
@@ -46,34 +48,11 @@ dependencies {
 val isRelease = !version.toString().endsWith("-SNAPSHOT")
 
 afterEvaluate {
-    val androidJavadoc = tasks.register<Javadoc>("androidJavadoc") {
-        group = "documentation"
-        description = "Generates Javadoc for the Android library."
-        android.sourceSets.getByName("main").java.srcDirs.forEach { source(it) }
-        classpath = files(android.bootClasspath) +
-            configurations.getByName("releaseCompileClasspath")
-        (options as StandardJavadocDocletOptions).apply {
-            addStringOption("Xdoclint:none", "-quiet")
-            encoding = "UTF-8"
-            charSet = "UTF-8"
-        }
-        destinationDir = layout.buildDirectory.dir("docs/javadoc").get().asFile
-    }
-
-    val javadocJar = tasks.register<Jar>("javadocJar") {
-        group = "documentation"
-        description = "Packages the Javadoc output for Maven Central."
-        dependsOn(androidJavadoc)
-        archiveClassifier.set("javadoc")
-        from(androidJavadoc.map { it.destinationDir!! })
-    }
-
     publishing {
         publications {
             create<MavenPublication>("release") {
                 from(components["release"])
                 artifactId = "termux-run-command"
-                artifact(javadocJar)
 
                 pom {
                     name.set("Termux Run Command")
