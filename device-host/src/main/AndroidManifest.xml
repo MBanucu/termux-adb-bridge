@@ -18,6 +18,15 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.DarkActionBar">
 
+        <!-- The version-gate proof subclasses MockContext/MockPackageManager.
+             android.test.mock is an optional platform library, so it has to be
+             named here for the app class loader to see it. It is present on
+             AOSP and on the base system of ordinary devices; required=false
+             keeps the proof app installable if an OEM removed it. -->
+        <uses-library
+            android:name="android.test.mock"
+            android:required="false" />
+
         <!-- Guarded by DUMP so only adb (and not an ordinary app on the phone)
              can ask this host to run a scenario. `am start` from the shell
              holds it. -->

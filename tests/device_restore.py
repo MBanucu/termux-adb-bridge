@@ -8,9 +8,11 @@ The two pieces of phone state are restored in this order:
 
 1. the host app's ``RUN_COMMAND`` permission is temporarily granted, because
    reading and writing Termux's private properties file goes through the host;
-2. the exact ``~/.termux/termux.properties`` bytes are written back (or the
-   in-Termux watchdog is allowed to finish its timed restore);
-3. the permission is put back to the state read before the run.
+2. the exact ``~/.termux/termux.properties`` bytes are written back by the
+   in-Termux watchdog. It is woken with the same ``/sdcard`` signal the normal
+   path uses; if that is unavailable, its timeout restores anyway;
+3. the permission is put back to the state read before the run;
+4. the proof host and its test APK are uninstalled if this run installed them.
 
 The screenstream run is stopped here too when its ``run.json`` still says it
 is open, so the projection app-op and accessibility settings are restored even
@@ -27,16 +29,20 @@ import time
 from pathlib import Path
 
 from device_support import (
-    DEFAULT_WATCHDOG_DELAY,
+    DEFAULT_WATCHDOG_TIMEOUT,
     Adb,
     DeviceError,
+    cleanup_watchdog,
     host_permission_state,
     read_json,
     read_property,
     restore_permission,
     set_permission,
     sha256_hex,
+    signal_watchdog,
+    uninstall,
     wait_for_property,
+    wait_for_watchdog,
     write_json,
     write_property,
 )
@@ -124,15 +130,27 @@ def restore_state(
                 # The normal reason is allow-external-apps=false: the in-Termux
                 # watchdog is the only process that can still write the file.
                 watchdog = property_state.get("watchdog") or {}
-                delay = int(watchdog.get("delaySeconds") or DEFAULT_WATCHDOG_DELAY)
+                delay = int(
+                    watchdog.get("timeoutSeconds") or DEFAULT_WATCHDOG_TIMEOUT
+                )
                 armed = watchdog.get("armedAt")
                 remaining = delay
                 if isinstance(armed, (int, float)):
                     remaining = max(0.0, delay - (time.time() - armed))
+                marker_dir = watchdog.get("markerDir")
                 try:
-                    wait_for_property(
-                        adb, original, timeout=max(30.0, remaining + 20.0)
-                    )
+                    if marker_dir:
+                        signal_watchdog(adb, marker_dir)
+                        wait_for_watchdog(
+                            adb,
+                            original,
+                            marker_dir,
+                            timeout=max(30.0, remaining + 30.0),
+                        )
+                    else:
+                        wait_for_property(
+                            adb, original, timeout=max(30.0, remaining + 20.0)
+                        )
                 except DeviceError as failed:
                     errors.append("termux.properties restore: %s" % failed)
 
@@ -145,8 +163,14 @@ def restore_state(
                     )
                 else:
                     restore["propertySha256"] = sha256_hex(original)
+                    property_state["changed"] = False
             except DeviceError as failed:
                 errors.append("termux.properties verification: %s" % failed)
+
+            cleanup_watchdog(
+                adb,
+                (property_state.get("watchdog") or {}).get("markerDir"),
+            )
 
         if original_permission is not None:
             try:
@@ -154,6 +178,28 @@ def restore_state(
                 restore["permissionGranted"] = host_permission_state(adb)
             except DeviceError as failed:
                 errors.append("RUN_COMMAND permission restore: %s" % failed)
+
+        host_state = state.get("host") or {}
+        uninstalled = []
+        # The host is the only way to read and verify Termux's file, so keep
+        # the proof APKs while an earlier step is still unresolved. A retry
+        # (the shell trap, then a person) uses them and uninstalls on the pass
+        # that finally restores everything.
+        if not errors:
+            for package, installed_before in (
+                (host_state.get("package"), host_state.get("installedBefore")),
+                (host_state.get("testPackage"), host_state.get("testInstalledBefore")),
+            ):
+                if not package or installed_before is not False:
+                    continue
+                try:
+                    uninstall(adb, package)
+                except DeviceError as failed:
+                    errors.append("%s uninstall: %s" % (package, failed))
+                else:
+                    uninstalled.append(package)
+        if uninstalled:
+            restore["uninstalled"] = uninstalled
 
     if stop_screenstream:
         problem = _stop_screenstream(state)

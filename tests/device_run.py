@@ -1,9 +1,10 @@
 """Record the RUN_COMMAND refusal proof on one phone.
 
 ``tests/device.sh`` owns serial selection, the pinned APK download and the
-exit codes. This module owns the run: it installs the proof host, records with
-screenstream's released ``Run`` helper, drives the three refusal paths and
-writes ``device-evidence.json`` next to ``run.json``.
+exit codes. This module owns the run: it installs the proof host and its
+instrumentation APK, records with screenstream's released ``Run`` helper,
+drives the three refusal paths plus the success control, and writes
+``device-evidence.json`` next to ``run.json``.
 
 Two honest limits are recorded, not hidden:
 
@@ -12,8 +13,8 @@ Two honest limits are recorded, not hidden:
   Settings screen and then edits the property file. It deliberately does not
   call ``tap-text "Allow external apps"``, because no such node exists.
 * The installed Termux is newer than 0.109, so the below-supported version
-  branch is an explicit skip: proving no result would mean replacing the
-  phone's Termux.
+  branch is exercised at the PackageManager boundary with a test-only context
+  that reports 0.108.0. The real Termux package is not replaced.
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ from pathlib import Path
 from device_restore import restore_state
 from device_support import (
     DEFAULT_RESULT_TIMEOUT,
-    DEFAULT_WATCHDOG_DELAY,
+    DEFAULT_WATCHDOG_TIMEOUT,
     HOST_PACKAGE,
+    HOST_TEST_PACKAGE,
     TERMUX_ACTIVITY,
     TERMUX_PACKAGE,
     TERMUX_SETTINGS_ACTIVITY,
@@ -41,16 +43,24 @@ from device_support import (
     check_permission_refused,
     check_scenario,
     check_success,
-    check_version_skip,
+    check_version_gate,
+    cleanup_watchdog,
+    clear_proof_log,
     disable_property,
     host_permission_state,
     host_scenario,
+    package_installed,
+    read_host_report,
+    read_proof_log,
     read_property,
     restore_permission,
+    run_instrumentation,
     set_permission,
     sha256_hex,
+    signal_watchdog,
     start_watchdog,
     wait_for_property,
+    wait_for_watchdog,
     write_json,
 )
 
@@ -58,6 +68,13 @@ SCREENSTREAM_VERSION = "0.6.0"
 SCREENSTREAM_CLIENT_VERSION = "0.6.0"
 SCREENSTREAM_SHA256 = (
     "ef501f8cad16abb2da2dd3e37c88be68dd34eb5045fa6845d1ec93fd6344ed76"
+)
+
+PROOF_PREFIXES = (
+    "PASS allow-external-apps off:",
+    "PASS success:",
+    "PASS missing RUN_COMMAND permission:",
+    "PASS version gate:",
 )
 
 
@@ -81,11 +98,7 @@ def _save_report(run_dir: Path, report: dict, evidence: dict) -> None:
 
 
 def _hold_on_screen(seconds: float = 1.5) -> None:
-    """Leave the proof host's verdict visible long enough for the MP4.
-
-    The activity waits two seconds before it finishes; this pause keeps the
-    next scenario from replacing the sentence the recording is meant to show.
-    """
+    """Leave the proof host's verdict visible long enough for the MP4."""
     time.sleep(seconds)
 
 
@@ -184,6 +197,10 @@ def _run_ok(run_dir: Path) -> tuple[bool, list[str], dict]:
     except (OSError, ValueError) as failed:
         return False, ["run.json is missing or unreadable: %s" % failed], {}
 
+    if document.get("contract") != 1:
+        errors.append(
+            "screenstream run contract is %r, not 1" % (document.get("contract"),)
+        )
     if document.get("state") != "stopped":
         errors.append("screenstream run state is %r, not stopped" % document.get("state"))
     for error in document.get("errors") or []:
@@ -204,20 +221,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--serial", default=None, help="adb serial")
     parser.add_argument("--out", required=True, help="recorded run directory")
     parser.add_argument("--host-apk", required=True, help="debug proof-host APK")
+    parser.add_argument(
+        "--host-test-apk", required=True, help="debug androidTest APK"
+    )
     parser.add_argument("--screenstream-apk", required=True, help="pinned 0.6.0 APK")
     parser.add_argument("--restore-state", required=True, help="restore state.json")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     parser.add_argument("--timeout", type=float, default=DEFAULT_RESULT_TIMEOUT)
     parser.add_argument(
-        "--watchdog-delay",
+        "--watchdog-timeout",
         type=int,
-        default=DEFAULT_WATCHDOG_DELAY,
-        help="seconds before the in-Termux watchdog restores the properties",
+        default=DEFAULT_WATCHDOG_TIMEOUT,
+        help="seconds before the in-Termux watchdog restores without a host signal",
     )
     args = parser.parse_args(argv)
-    if args.watchdog_delay < 10:
+    if args.watchdog_timeout < 30:
         parser.error(
-            "--watchdog-delay must be at least 10 seconds so the watchdog cannot "
+            "--watchdog-timeout must be at least 30 seconds so the watchdog cannot "
             "restore the property before the refusal scenario runs"
         )
 
@@ -238,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     restore_path = Path(args.restore_state).resolve()
     restore_path.parent.mkdir(parents=True, exist_ok=True)
     host_apk = Path(args.host_apk).resolve()
+    host_test_apk = Path(args.host_test_apk).resolve()
     screenstream_apk = Path(args.screenstream_apk).resolve()
     adb = Adb(args.serial, executable=args.adb, timeout=max(60.0, args.timeout * 2))
 
@@ -250,6 +271,9 @@ def main(argv: list[str] | None = None) -> int:
         "finishedAt": None,
         "hostPackage": HOST_PACKAGE,
         "hostApkSha256": sha256_hex(host_apk.read_bytes()) if host_apk.is_file() else None,
+        "hostTestApkSha256": (
+            sha256_hex(host_test_apk.read_bytes()) if host_test_apk.is_file() else None
+        ),
         "screenstream": {
             "version": SCREENSTREAM_VERSION,
             "apkSha256": SCREENSTREAM_SHA256,
@@ -258,7 +282,9 @@ def main(argv: list[str] | None = None) -> int:
         "termux": {},
         "property": {},
         "permission": {},
+        "host": {},
         "scenarios": {},
+        "proof": [],
         "artifacts": {},
         "notes": [],
         "errors": [],
@@ -269,24 +295,41 @@ def main(argv: list[str] | None = None) -> int:
         "adb": args.adb,
         "runDir": str(run_dir),
         "hostApk": str(host_apk),
+        "hostTestApk": str(host_test_apk),
         "screenstreamApk": str(screenstream_apk),
         "startedAt": _iso_now(),
         "property": {},
         "permission": {},
+        "host": {},
         "restore": {"done": False},
     }
     notes = evidence["notes"]
     errors: list[str] = []
     run = None
+    proof_log = ""
 
     try:
         if not host_apk.is_file():
             raise DeviceError("the proof-host APK is missing: %s" % host_apk)
+        if not host_test_apk.is_file():
+            raise DeviceError("the androidTest APK is missing: %s" % host_test_apk)
         if not screenstream_apk.is_file():
             raise DeviceError("the screenstream APK is missing: %s" % screenstream_apk)
 
-        _say("installing the proof host")
+        installed_before = package_installed(adb, HOST_PACKAGE)
+        test_installed_before = package_installed(adb, HOST_TEST_PACKAGE)
+        state["host"] = {
+            "package": HOST_PACKAGE,
+            "installedBefore": installed_before,
+            "testPackage": HOST_TEST_PACKAGE,
+            "testInstalledBefore": test_installed_before,
+        }
+        write_json(restore_path, state)
+        evidence["host"] = dict(state["host"])
+
+        _say("installing the proof host and its instrumentation APK")
         adb.install(host_apk)
+        adb.install(host_test_apk, package=HOST_TEST_PACKAGE, test=True)
 
         permission_report = host_scenario(
             adb, "permission_state", timeout=args.timeout
@@ -341,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             "originalB64": base64.b64encode(property_before).decode("ascii"),
             "originalSha256": before_hash,
             "changed": False,
-            "watchdogDelaySeconds": args.watchdog_delay,
+            "watchdogTimeoutSeconds": args.watchdog_timeout,
         }
         write_json(restore_path, state)
         _say("recorded properties sha256 %s" % before_hash)
@@ -362,27 +405,36 @@ def main(argv: list[str] | None = None) -> int:
         run.mark("start")
 
         _record_termux_settings(run, adb, notes)
+        clear_proof_log(adb)
 
-        _say("arming the in-Termux restore watchdog (%ds)" % args.watchdog_delay)
-        start_watchdog(
+        _say(
+            "arming the in-Termux restore watchdog (host signal, %ds fallback)"
+            % args.watchdog_timeout
+        )
+        watchdog = start_watchdog(
             adb,
             property_before,
-            delay_seconds=args.watchdog_delay,
-            package=HOST_PACKAGE,
+            run_id=run_dir.name,
+            timeout_seconds=args.watchdog_timeout,
         )
         state["property"]["changed"] = True
-        state["property"]["watchdog"] = {
-            "delaySeconds": args.watchdog_delay,
-            "armedAt": time.time(),
-        }
+        state["property"]["watchdog"] = watchdog
         write_json(restore_path, state)
+        if not watchdog.get("ready"):
+            notes.append(
+                "the watchdog's /sdcard ready marker was not seen; Termux may "
+                "lack storage access. The timeout fallback still restores."
+            )
 
         _say("turning allow-external-apps off")
-        disable_property(adb, package=HOST_PACKAGE)
+        disable_property(adb)
         run.mark("allow-external-off")
 
-        _say("asserting the allow-external-apps refusal")
-        report = host_scenario(adb, "allow_external_off", timeout=args.timeout)
+        _say("running RefusalProofTest#allowExternalAppsOff")
+        run_instrumentation(adb, "allowExternalAppsOff", timeout=args.timeout)
+        report = read_host_report(
+            adb, "allow_external_off", timeout=args.timeout
+        )
         check_allow_external_off(report)
         _save_report(run_dir, report, evidence)
         evidence["property"]["allowExternalRefusal"] = (
@@ -390,13 +442,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         _hold_on_screen()
 
-        _say("waiting for the watchdog to restore the properties")
+        _say("signalling the watchdog to restore the properties")
         run.mark("waiting-for-watchdog")
-        wait_for_property(
+        signalled = signal_watchdog(adb, watchdog["markerDir"])
+        if not signalled:
+            notes.append(
+                "the /sdcard restore signal could not be written; waiting for "
+                "the watchdog's timeout fallback"
+            )
+        marker_seen = wait_for_watchdog(
             adb,
             property_before,
-            timeout=args.watchdog_delay + 30,
+            watchdog["markerDir"],
+            timeout=args.watchdog_timeout + 30,
         )
+        if not marker_seen:
+            notes.append(
+                "the watchdog restored without its /sdcard restored marker"
+            )
         property_after = read_property(adb)
         after_hash = sha256_hex(property_after)
         evidence["property"]["afterSha256"] = after_hash
@@ -409,11 +472,12 @@ def main(argv: list[str] | None = None) -> int:
             raise DeviceError("allow-external-apps was not restored to true")
         state["property"]["changed"] = False
         write_json(restore_path, state)
+        cleanup_watchdog(adb, watchdog["markerDir"])
         run.mark("termux-properties-restored")
 
-        _say("asserting the success path")
-        set_permission(adb, True)
-        report = host_scenario(adb, "success", timeout=args.timeout)
+        _say("running RefusalProofTest#controlSuccess")
+        run_instrumentation(adb, "controlSuccess", timeout=args.timeout)
+        report = read_host_report(adb, "success", timeout=args.timeout)
         check_success(report)
         _save_report(run_dir, report, evidence)
         run.mark("success")
@@ -422,24 +486,44 @@ def main(argv: list[str] | None = None) -> int:
         _say("revoking the permission and recording the permission screen")
         set_permission(adb, False)
         _record_permission_screen(run, adb, notes)
-        report = host_scenario(adb, "permission_revoked", timeout=args.timeout)
+        _say("running RefusalProofTest#missingRunCommandPermission")
+        run_instrumentation(
+            adb, "missingRunCommandPermission", timeout=args.timeout
+        )
+        report = read_host_report(adb, "permission_revoked", timeout=args.timeout)
         check_permission_refused(report)
         _save_report(run_dir, report, evidence)
         run.mark("permission-revoked")
         _hold_on_screen()
-        set_permission(adb, True)
 
-        _say("recording the below-supported version branch as a skip")
-        report = host_scenario(adb, "version_below_supported", timeout=args.timeout)
-        check_version_skip(report)
+        _say("running RefusalProofTest#versionBelowSupported")
+        run_instrumentation(adb, "versionBelowSupported", timeout=args.timeout)
+        report = read_host_report(
+            adb, "version_below_supported", timeout=args.timeout
+        )
+        check_version_gate(report)
         _save_report(run_dir, report, evidence)
+        observed = report.get("observed") or {}
         evidence["termux"]["versionGate"] = {
-            "minor": (report.get("observed") or {}).get("minor"),
-            "supportsResult": (report.get("observed") or {}).get("supportsResult"),
-            "reason": report.get("reason"),
+            "fakeVersion": observed.get("fakeVersion"),
+            "fakeMinor": observed.get("fakeMinor"),
+            "fakeSupportsResult": observed.get("fakeSupportsResult"),
+            "boundaryVersion": observed.get("boundaryVersion"),
+            "boundarySupportsResult": observed.get("boundarySupportsResult"),
+            "gateSentence": observed.get("gateSentence"),
         }
-        run.mark("version-skip")
+        run.mark("version-gate")
         _hold_on_screen()
+
+        proof_log = read_proof_log(adb)
+        for prefix in PROOF_PREFIXES:
+            if prefix not in proof_log:
+                errors.append(
+                    "the instrumentation proof log is missing %r" % prefix
+                )
+        evidence["proof"] = [
+            line for line in proof_log.splitlines() if line.startswith("PASS ")
+        ]
 
         _say("restoring the original RUN_COMMAND permission")
         restore_permission(adb, original_permission)
@@ -457,6 +541,15 @@ def main(argv: list[str] | None = None) -> int:
     except BaseException as failed:  # noqa: BLE001 - record and restore below
         errors.append("%s: %s" % (failed.__class__.__name__, failed))
     finally:
+        if not proof_log:
+            try:
+                proof_log = read_proof_log(adb)
+            except BaseException as failed:  # noqa: BLE001
+                notes.append("the proof log could not be read: %s" % failed)
+        evidence["proof"] = [
+            line for line in proof_log.splitlines() if line.startswith("PASS ")
+        ]
+
         if run is not None:
             try:
                 run.stop(raise_errors=False)
@@ -502,14 +595,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if evidence["status"] == "passed":
         _say("PASS %s" % run_dir)
-        print("  allow_external_off: passed")
-        print("  success: passed")
-        print("  permission_revoked: passed")
-        print(
-            "  version_below_supported: skipped (%s)"
-            % (evidence.get("termux", {}).get("versionGate", {}).get("reason") or "")
-        )
-        print("  artifacts: %s" % run_dir)
+        for line in evidence["proof"]:
+            print(line)
+        print("artifacts: %s" % run_dir)
         return 0
 
     _say("FAIL %s" % run_dir)
