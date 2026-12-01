@@ -28,7 +28,7 @@ jobs:
         run: python3 -m unittest discover -s test -v
 
   release-tools:
-    name: Release tooling
+    name: Release and device tooling
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,8 +38,24 @@ jobs:
         run: |
           bash -n tools/tag-version.sh tools/central-publish.sh
           bash -n tests/run.sh tests/test_version.sh tests/test_bundle.sh tests/test_publish_wait.sh
+          bash -n tests/device.sh
       - name: Version derivation and publish wait
         run: bash tests/run.sh
+      - name: Device tier tooling and the no-phone skip
+        run: |
+          python3 -m py_compile \
+            tests/device_support.py tests/device_run.py tests/device_restore.py
+          python3 -m unittest discover -s tests -p 'test_device*.py' -v
+          # The device tier must be a documented skip on a runner with no
+          # phone, not a silent pass. A missing adb is also exit 3.
+          set +e
+          bash tests/device.sh
+          rc=$?
+          set -e
+          if [ "$rc" -ne 3 ]; then
+            echo "::error::tests/device.sh without a phone returned $rc, expected 3"
+            exit 1
+          fi
 
   gradle:
     name: Gradle modules and publication metadata
@@ -74,3 +90,12 @@ jobs:
             :termux-run-command:generatePomFileForReleasePublication \
             :termux-result:javadocJar \
             :termux-run-command:javadocJar
+      - name: Compile the on-device proof host
+        run: ./gradlew --no-daemon :device-host:assembleDebug
+      - name: Upload the proof-host APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: device-host-debug
+          path: device-host/build/outputs/apk/debug/device-host-debug.apk
+          if-no-files-found: error
+          retention-days: 14
