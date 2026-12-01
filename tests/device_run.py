@@ -64,10 +64,10 @@ from device_support import (
     write_json,
 )
 
-SCREENSTREAM_VERSION = "0.6.0"
-SCREENSTREAM_CLIENT_VERSION = "0.6.0"
+SCREENSTREAM_VERSION = "0.6.1"
+SCREENSTREAM_CLIENT_VERSION = "0.6.1"
 SCREENSTREAM_SHA256 = (
-    "ef501f8cad16abb2da2dd3e37c88be68dd34eb5045fa6845d1ec93fd6344ed76"
+    "2ca2d8f44524eac1ce7bf28cef43727cea139a72ee0a8968e3d423db39413efc"
 )
 
 PROOF_PREFIXES = (
@@ -224,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--host-test-apk", required=True, help="debug androidTest APK"
     )
-    parser.add_argument("--screenstream-apk", required=True, help="pinned 0.6.0 APK")
+    parser.add_argument("--screenstream-apk", required=True, help="pinned 0.6.1 APK")
     parser.add_argument("--restore-state", required=True, help="restore state.json")
     parser.add_argument("--adb", default=os.environ.get("ADB", "adb"))
     parser.add_argument("--timeout", type=float, default=DEFAULT_RESULT_TIMEOUT)
